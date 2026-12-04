@@ -1,0 +1,257 @@
+# -*- coding: utf-8 -*-
+"""
+sprint3_e2.py — Reconstrucción histórica E2 con identidad por episodios y cohortes as-of.
+Sprint 3A (William). Diseño FAIL-CLOSED: ante repo/tag/SHA inválidos o invariantes no
+satisfechas, ABORTA con código != 0 y NO promueve ningún resultado consumible.
+
+Novedades frente a Sprint 2:
+  A1  valida repo + tag + SHA esperado y su CORRESPONDENCIA; distingue error de Git de ruta
+      ausente; escribe en un directorio de STAGING y lo PROMUEVE a la salida sólo si todas
+      las invariantes pasan; conserva hashes SHA-256 COMPLETOS.
+  A2  clasifica cada evento (alta, renombre, movimiento, baja, copia, reintroducción,
+      indeterminado) y asigna episode_id; NO cruza un borrado para contar historia
+      (una reintroducción no hereda la historia del archivo eliminado).
+  A3  obtiene el UNIVERSO elegible del árbol de cada corte (no selecciona desde T5).
+
+Comandos:
+  sprint3_e2.py universe   <repo> <tag|sha> [--sha SHA_ESPERADO]
+  sprint3_e2.py identity   <repo> <tag|sha> <path> [--sha SHA_ESPERADO]
+  sprint3_e2.py run        <repo> <cortes.json> <salida>
+  sprint3_e2.py --selftest [carpeta_fixture]
+cortes.json: {"T3":{"tag":"rel/commons-lang-3.18.0","sha":"5b59..."}, ...}
+
+Salidas: 0 ok · 2 precondición/Git · 3 invariante · 4 autoprueba.
+"""
+import subprocess, sys, os, json, hashlib, tempfile, shutil
+
+def die(msg, code=2):
+    sys.stderr.write(f"ERROR[{code}]: {msg}\n"); sys.exit(code)
+
+def git_raw(repo, *args):
+    return subprocess.run(["git","-C",repo,*args], capture_output=True, text=True)
+
+def git(repo, *args):
+    r = git_raw(repo, *args)
+    if r.returncode != 0:
+        die(f"git {' '.join(args)} -> rc={r.returncode}: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+# ---------- A1: precondiciones y resolución de corte ----------
+def ensure_repo(repo):
+    if not os.path.isdir(repo): die(f"la ruta del repositorio no existe: {repo}")
+    if git_raw(repo,"rev-parse","--git-dir").returncode != 0: die(f"no es un repositorio Git: {repo}")
+
+def resolve_cut(repo, ref, expected_sha=None):
+    """Resuelve un tag o SHA a su commit; si se da expected_sha, verifica correspondencia."""
+    r = git_raw(repo,"rev-list","-n1", ref)
+    if r.returncode != 0 or not r.stdout.strip():
+        die(f"corte inválido (tag/SHA no existe): {ref}")
+    sha = r.stdout.strip()
+    if expected_sha and sha.lower() != expected_sha.lower():
+        die(f"discrepancia tag/SHA: {ref} apunta a {sha[:12]}, se esperaba {expected_sha[:12]}", 2)
+    return sha
+
+def path_in_tree(repo, sha, path):
+    return git_raw(repo,"cat-file","-e",f"{sha}:{path}").returncode == 0
+
+# ---------- A3: universo elegible del árbol del corte ----------
+def universe(repo, sha, ext=".java"):
+    files = [l for l in git(repo,"ls-tree","-r","--name-only",sha).splitlines() if l.endswith(ext)]
+    return sorted(files)
+
+# ---------- A2: identidad por episodios ----------
+def path_events_exact(repo, sha, path):
+    """Altas/bajas del PATH EXACTO (sin --follow) hasta el corte, cronológicas.
+       Sin --follow, un renombre-hacia-el-path se ve como una alta (A) de ese path."""
+    raw = git(repo,"log","--reverse","--name-status","--diff-filter=AD",
+              "--format=@@%H|%cs", sha, "--", path)
+    ev=[]; cur=None
+    for ln in raw.splitlines():
+        if ln.startswith("@@"):
+            h,d=ln[2:].split("|"); cur=(h,d)
+        elif ln.strip() and cur:
+            ev.append((cur[0],cur[1],ln.split("\t")[0]))   # 'A' o 'D'
+    return ev
+
+def born_by_rename(repo, birth_sha, path):
+    """Si el commit de nacimiento renombró OTRO archivo hacia este path, devuelve el origen.
+       Se mira el commit completo (sin pathspec): el renombre sólo se detecta viendo ambos lados."""
+    out = git(repo,"show","--name-status","-M90%","--format=", birth_sha)
+    for ln in out.splitlines():
+        p=ln.split("\t")
+        if p and p[0].startswith("R") and len(p)>=3 and p[2]==path:
+            return p[1]
+    return None
+
+def walk_back(repo, sha, path, max_hops=20):
+    """Camina la identidad hacia atrás por renombres (que --follow no sigue de forma fiable).
+       Devuelve (live_birth_sha, live_birth_path, hubo_baja_antes_del_nacimiento_vivo)."""
+    cur_path=path; cur_ref=sha; seen_delete=False; live_sha=None; live_path=None
+    for _ in range(max_hops):
+        ev = path_events_exact(repo, cur_ref, cur_path)   # A/D del path exacto hasta cur_ref
+        births=[i for i,e in enumerate(ev) if e[2]=="A"]
+        if not births:
+            break
+        live_idx=births[-1]; birth=ev[live_idx]
+        live_sha, live_path = birth[0], cur_path
+        if any(i<live_idx for i,e in enumerate(ev) if e[2]=="D"):
+            seen_delete=True; break                        # reintroducción en este mismo path
+        origin = born_by_rename(repo, birth[0], cur_path)
+        if origin:                                         # saltar al origen del renombre
+            cur_path=origin; cur_ref=birth[0]+"^"; continue
+        break                                              # alta verdadera, sin baja previa
+    return live_sha, live_path, seen_delete
+
+def analyze(repo, sha, path):
+    """eligibility, identity_status, change_type, episode_id, prior_commits (del EPISODIO vivo).
+       Renombre = CONTINUACIÓN; reintroducción (alta tras baja, aun a través de renombres) abre
+       episodio nuevo y NO hereda la historia del archivo eliminado."""
+    exists = path_in_tree(repo, sha, path)
+    ev = path_events_exact(repo, sha, path)
+    if not exists:
+        had_delete = any(e[2]=="D" for e in ev)
+        return {"path":path,"eligibility_status":"no_elegible",
+                "motivo":"eliminado" if had_delete else "no_nacido",
+                "identity_status":"n/a","episode_id":"","change_type":"","prior_commits":""}
+    births=[i for i,e in enumerate(ev) if e[2]=="A"]
+    if not births:
+        return {"path":path,"eligibility_status":"elegible","motivo":"",
+                "identity_status":"indeterminado","episode_id":path+"#ep?",
+                "change_type":"indeterminado","prior_commits":_count_follow(repo,sha,path)}
+    birth=ev[births[-1]]
+    origin = born_by_rename(repo, birth[0], path)
+    full = _count_follow(repo, sha, path)
+    if origin:
+        live_sha, live_path, reintro = walk_back(repo, sha, path)   # cadena de renombres
+    else:
+        live_sha, live_path = birth[0], path
+        reintro = any(i<births[-1] for i,e in enumerate(ev) if e[2]=="D")
+    if reintro:
+        identity="indeterminado_reintroduccion"
+        change_type="reintroduccion" + (" (cadena de renombres)" if origin else "")
+        pre = len(git(repo,"log","--oneline", f"{live_sha}^","--",live_path).splitlines())
+        prior = full - pre                                   # acota al episodio vivo (no cruza la baja)
+        ep_n = 2
+    elif origin:
+        identity="sustentada_renombre"; change_type=f"renombre/movimiento (desde {origin})"
+        prior=full; ep_n=1
+    else:
+        identity="sustentada"; change_type="alta"; prior=full; ep_n=1
+    return {"path":path,"eligibility_status":"elegible","motivo":"",
+            "identity_status":identity,"episode_id":f"{path}#ep{ep_n}",
+            "change_type":change_type,"prior_commits":prior}
+
+def _count_follow(repo, sha, path):
+    return len(git(repo,"log","--oneline","--follow","-M90%", sha, "--", path).splitlines())
+
+# ---------- A1: ejecución con staging -> promote ----------
+def sha256_full(path):
+    h=hashlib.sha256()
+    with open(path,"rb") as f:
+        for b in iter(lambda:f.read(8192),b""): h.update(b)
+    return h.hexdigest()
+def write_csv(path, header, rows):
+    import csv
+    with open(path,"w",newline="",encoding="utf-8") as f:
+        w=csv.writer(f); w.writerow(header); w.writerows(rows)
+
+def run(repo, cortes_json, focus_sel, outdir):
+    """A3: universo elegible por corte (todo el árbol). A2/A4: detalle de identidad y
+       prior_commits para la selección de enfoque (casos de desarrollo/regresión)."""
+    ensure_repo(repo)
+    cortes = json.load(open(cortes_json, encoding="utf-8"))
+    resolved={name: resolve_cut(repo, spec.get("tag") or spec.get("sha"), spec.get("sha"))
+              for name,spec in cortes.items()}
+    focus=[l.strip() for l in open(focus_sel, encoding="utf-8") if l.strip()]
+    staging = tempfile.mkdtemp(prefix="stg_")
+    try:
+        manifest={"repo":os.path.abspath(repo),"cortes":{},"salidas":{},
+                  "regla_identidad":"episodios por alta/baja/renombre; reintroduccion no hereda historia; prior_commits del episodio vivo",
+                  "nota_cohorte":"la seleccion de enfoque es de desarrollo/regresion (no muestra confirmatoria); el universo elegible se deriva del arbol de cada corte"}
+        # A3: universo por corte (rápido: todo el árbol)
+        for name,sha in resolved.items():
+            uni = universe(repo, sha)
+            write_csv(os.path.join(staging,f"E2_UNIVERSO_{name}.csv"),
+                      ["corte","decision_sha","path_at_decision","en_arbol"],
+                      [[name,sha,p,"SI"] for p in uni])
+            manifest["cortes"][name]={"sha":sha,"universo_java":len(uni)}
+        # A2/A4: detalle de la selección de enfoque, por corte
+        detail=[]
+        for name,sha in resolved.items():
+            for p in focus:
+                a=analyze(repo, sha, p)
+                detail.append([name,sha,p,a["eligibility_status"],a["motivo"],a["identity_status"],
+                               a["episode_id"],a["change_type"],a["prior_commits"]])
+        write_csv(os.path.join(staging,"E2_IDENTIDAD_ENFOQUE.csv"),
+                  ["corte","decision_sha","path_at_decision","eligibility_status","motivo",
+                   "identity_status","episode_id","change_type","prior_commits"], detail)
+        # invariante: fila elegible nunca con prior_commits<1
+        bad=[r for r in detail if r[3]=="elegible" and (r[8]=="" or int(r[8])<1)]
+        if bad: die(f"invariante: filas elegibles con prior_commits<1: {[(b[0],b[2]) for b in bad]}",3)
+        for f in sorted(os.listdir(staging)):
+            manifest["salidas"][f]=sha256_full(os.path.join(staging,f))
+        json.dump(manifest, open(os.path.join(staging,"RUN_MANIFEST.json"),"w",encoding="utf-8"),
+                  indent=2, ensure_ascii=False)
+        run_dir=os.path.join(outdir,"run")
+        if os.path.isdir(run_dir): shutil.rmtree(run_dir)
+        os.makedirs(outdir, exist_ok=True); shutil.move(staging, run_dir)
+        print(f"OK: promovido {run_dir}; cortes={list(resolved)}; enfoque={len(focus)} archivos x {len(resolved)} cortes.")
+        return 0
+    except SystemExit:
+        shutil.rmtree(staging, ignore_errors=True); raise
+
+# ---------- AUTOPRUEBA (positivas + negativas) sobre el fixture ----------
+def selftest(fixdir=None):
+    here=os.path.dirname(os.path.abspath(__file__))
+    fixdir = fixdir or os.path.join(tempfile.mkdtemp(prefix="fix_"),"repo")
+    subprocess.run(["bash", os.path.join(here,"build_fixture.sh"), fixdir], check=True,
+                   capture_output=True, text=True)
+    R=fixdir; cases=[]
+    def chk(name, cond): cases.append((name, bool(cond)))
+    T1=resolve_cut(R,"cut-T1"); T2=resolve_cut(R,"cut-T2"); T3=resolve_cut(R,"cut-T3")
+    # A3 universo as-of
+    chk("universo T1 = {Alpha,Beta}", universe(R,T1)==["Alpha.java","Beta.java"])
+    chk("universo T2 = {Delta,Gamma}", universe(R,T2)==["Delta.java","Gamma.java"])
+    # A3 elegibilidad negativa
+    chk("Delta NO elegible en T1 (no nacido)", analyze(R,T1,"Delta.java")["motivo"]=="no_nacido")
+    chk("Beta NO elegible en T2 (eliminado)", analyze(R,T2,"Beta.java")["motivo"]=="eliminado")
+    # A2 identidad / episodios
+    g2=analyze(R,T2,"Gamma.java"); g3=analyze(R,T3,"Gamma.java")
+    chk("Gamma identidad por renombre (desde Alpha)", g2["identity_status"]=="sustentada_renombre")
+    chk("Gamma prior_commits T2 = 2", g2["prior_commits"]==2)
+    chk("Gamma prior_commits T3 = 3", g3["prior_commits"]==3)
+    b3=analyze(R,T3,"Beta.java")
+    chk("Beta@T3 es reintroduccion", b3["identity_status"]=="indeterminado_reintroduccion")
+    chk("Beta@T3 prior_commits = 1 (NO hereda la Beta vieja)", b3["prior_commits"]==1)
+    chk("Beta@T3 episodio = ep2", b3["episode_id"]=="Beta.java#ep2")
+    # A1 negativas (fail-closed): deben abortar -> las corremos como subproceso
+    me=os.path.abspath(__file__)
+    def rc(args): return subprocess.run([sys.executable,me,*args],capture_output=True,text=True).returncode
+    chk("repo inexistente aborta", rc(["universe","/no/existe","cut-T1"])!=0)
+    chk("tag/SHA inexistente aborta", rc(["universe",R,"cut-NADA"])!=0)
+    chk("discrepancia tag/SHA aborta", rc(["universe",R,"cut-T1","--sha","0"*40])!=0)
+    ok=all(c for _,c in cases)
+    print("=== AUTOPRUEBA sprint3_e2.py (fixture controlado) ===")
+    for n,c in cases: print(f"  [{'PASS' if c else 'FALLA'}] {n}")
+    if not ok: sys.exit(4)
+    print(f"AUTOPRUEBA: {len(cases)}/{len(cases)} PASS (positivas y negativas).")
+    return 0
+
+if __name__=="__main__":
+    a=sys.argv[1:]
+    def opt(flag):
+        return a[a.index(flag)+1] if flag in a else None
+    if not a: die("ver encabezado para uso",2)
+    if a[0]=="--selftest":
+        sys.exit(selftest(a[1] if len(a)>1 else None))
+    cmd=a[0]
+    if cmd=="universe":
+        repo=a[1]; ensure_repo(repo); sha=resolve_cut(repo,a[2],opt("--sha"))
+        for f in universe(repo,sha): print(f)
+        sys.exit(0)
+    if cmd=="identity":
+        repo=a[1]; ensure_repo(repo); sha=resolve_cut(repo,a[2],opt("--sha"))
+        print(json.dumps(analyze(repo,sha,a[3]), ensure_ascii=False, indent=2)); sys.exit(0)
+    if cmd=="run":
+        sys.exit(run(a[1],a[2],a[3],a[4]))   # repo cortes.json seleccion_enfoque.txt salida
+    die(f"comando desconocido: {cmd}",2)

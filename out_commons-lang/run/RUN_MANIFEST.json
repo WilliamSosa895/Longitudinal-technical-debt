@@ -1,0 +1,25 @@
+{
+  "repo": "/home/claude/commons-lang",
+  "cortes": {
+    "T3": {
+      "sha": "5b59487808d0b86a94ad7a1ebd4c200e09b7be09",
+      "universo_java": 513
+    },
+    "T4": {
+      "sha": "3d1eb7718a79d18cc2ab57e7ab3b894426ec7c2f",
+      "universo_java": 526
+    },
+    "T5": {
+      "sha": "598dfc163b8b410fb3bb8794521206ec8dcec82a",
+      "universo_java": 527
+    }
+  },
+  "salidas": {
+    "E2_IDENTIDAD_ENFOQUE.csv": "2c863f22a74d99b8f7a40156cb72caae8df787cdeaa6742e67af26d7ba5678cb",
+    "E2_UNIVERSO_T3.csv": "b7bb0684d492b978c1978d74799527fdab9f5dcd9d2d57797293a65f86cea817",
+    "E2_UNIVERSO_T4.csv": "730a9a699d2e822db982d1a65f925df4a3dc91df3fe323b4e4d2d77988437bac",
+    "E2_UNIVERSO_T5.csv": "de1dfc12769a0b994b91bd82e7d57d9beab220d7d268f2b074ad49e86ee053bd"
+  },
+  "regla_identidad": "episodios por alta/baja/renombre; reintroduccion no hereda historia; prior_commits del episodio vivo",
+  "nota_cohorte": "la seleccion de enfoque es de desarrollo/regresion (no muestra confirmatoria); el universo elegible se deriva del arbol de cada corte"
+}

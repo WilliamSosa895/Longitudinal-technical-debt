@@ -1,0 +1,5 @@
+{
+  "T3": {"tag": "rel/commons-lang-3.18.0", "sha": "5b59487808d0b86a94ad7a1ebd4c200e09b7be09"},
+  "T4": {"tag": "rel/commons-lang-3.19.0", "sha": "3d1eb7718a79d18cc2ab57e7ab3b894426ec7c2f"},
+  "T5": {"tag": "rel/commons-lang-3.20.0", "sha": "598dfc163b8b410fb3bb8794521206ec8dcec82a"}
+}
