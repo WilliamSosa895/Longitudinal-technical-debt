@@ -200,12 +200,35 @@ def run(repo, cortes_json, focus_sel, outdir):
     except SystemExit:
         shutil.rmtree(staging, ignore_errors=True); raise
 
+# ---------- Repositorio de prueba controlado (en Python, sin depender de bash) ----------
+def build_fixture_py(dest):
+    """Crea un repositorio Git CONTROLADO con historia conocida, de forma determinista y
+       multiplataforma (no depende de build_fixture.sh ni de saltos de línea LF/CRLF)."""
+    if os.path.isdir(dest): shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(dest)
+    def g(*args, date=None):
+        env=dict(os.environ)
+        if date:
+            env["GIT_AUTHOR_DATE"]=env["GIT_COMMITTER_DATE"]=f"{date}T12:00:00-06:00"
+        r=subprocess.run(["git","-C",dest,*args],capture_output=True,text=True,env=env)
+        if r.returncode!=0: die(f"fixture: git {' '.join(args)} -> {r.stderr.strip()[:160]}",4)
+    def w(name, text):
+        with open(os.path.join(dest,name),"w",newline="\n") as f: f.write(text)
+    g("init","-q"); g("config","user.name","Fixture Bot"); g("config","user.email","fixture@example.com")
+    g("config","commit.gpgsign","false")
+    w("Alpha.java","class Alpha {}\n"); w("Beta.java","class Beta { int a; }\n")
+    g("add","Alpha.java","Beta.java"); g("commit","-q","-m","c1: alta de Alpha y Beta", date="2020-01-01"); g("tag","cut-T1")
+    g("mv","Alpha.java","Gamma.java"); w("Beta.java","class Beta { int a; int b; }\n")
+    g("add","-A"); g("commit","-q","-m","c2: rename Alpha->Gamma; modifica Beta", date="2020-02-01")
+    w("Delta.java","class Delta {}\n"); g("rm","-q","Beta.java")
+    g("add","-A"); g("commit","-q","-m","c3: alta de Delta; baja de Beta", date="2020-03-01"); g("tag","cut-T2")
+    w("Gamma.java","class Gamma { void x(){} }\n"); w("Beta.java","class Beta { String s; }\n")
+    g("add","-A"); g("commit","-q","-m","c4: modifica Gamma; reintroduce Beta", date="2020-04-01"); g("tag","cut-T3")
+
 # ---------- AUTOPRUEBA (positivas + negativas) sobre el fixture ----------
 def selftest(fixdir=None):
-    here=os.path.dirname(os.path.abspath(__file__))
     fixdir = fixdir or os.path.join(tempfile.mkdtemp(prefix="fix_"),"repo")
-    subprocess.run(["bash", os.path.join(here,"build_fixture.sh"), fixdir], check=True,
-                   capture_output=True, text=True)
+    build_fixture_py(fixdir)
     R=fixdir; cases=[]
     def chk(name, cond): cases.append((name, bool(cond)))
     T1=resolve_cut(R,"cut-T1"); T2=resolve_cut(R,"cut-T2"); T3=resolve_cut(R,"cut-T3")
