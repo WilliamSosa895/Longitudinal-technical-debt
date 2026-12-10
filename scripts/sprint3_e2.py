@@ -102,44 +102,78 @@ def walk_back(repo, sha, path, max_hops=20):
         break                                              # alta verdadera, sin baja previa
     return live_sha, live_path, seen_delete
 
-def analyze(repo, sha, path):
-    """eligibility, identity_status, change_type, episode_id, prior_commits (del EPISODIO vivo).
+from datetime import date as _date
+def _days(a,b):                                   # a,b = 'YYYY-MM-DD' ; devuelve a-b en días
+    ya,ma,da=map(int,a.split('-')); yb,mb,db=map(int,b.split('-'))
+    return (_date(ya,ma,da)-_date(yb,mb,db)).days
+
+def episode_metrics(repo, sha, cut_date, path, live_sha, live_path, reintro):
+    """Las 6 métricas del EPISODIO VIVO, acotadas (una reintroducción no cruza la baja).
+       Devuelve (prior, added, deleted, churn, days_since, contrib, set(shas))."""
+    raw = git(repo,"log","--follow","-M90%","--numstat","--format=@@%H|%cs|%an", sha, "--", path)
+    commits=[]; cur=None; add=dele=0
+    for ln in raw.splitlines():
+        if ln.startswith("@@"):
+            if cur: commits.append((cur[0],cur[1],cur[2],add,dele))
+            h,d,a=ln[2:].split("|",2); cur=(h,d,a); add=dele=0
+        elif ln.strip() and cur:
+            q=ln.split("\t")
+            if len(q)>=2 and q[0].isdigit() and q[1].isdigit(): add+=int(q[0]); dele+=int(q[1])
+    if cur: commits.append((cur[0],cur[1],cur[2],add,dele))
+    if reintro:                                   # excluir los commits previos a la re-alta
+        pre=set(git(repo,"log","--format=%H", f"{live_sha}^","--",live_path).splitlines())
+        live=[c for c in commits if c[0] not in pre]
+    else:
+        live=commits
+    if not live: return 0,0,0,0,None,0,set()
+    added=sum(c[3] for c in live); deleted=sum(c[4] for c in live)
+    contrib=len(set(c[2] for c in live))
+    last=max(c[1] for c in live)
+    dsc=_days(cut_date,last) if cut_date else None
+    return len(live),added,deleted,added+deleted,dsc,contrib,set(c[0] for c in live)
+
+def analyze(repo, sha, path, cut_date=None):
+    """Identidad por episodios + las 6 métricas del episodio vivo.
        Renombre = CONTINUACIÓN; reintroducción (alta tras baja, aun a través de renombres) abre
-       episodio nuevo y NO hereda la historia del archivo eliminado."""
+       episodio nuevo y NO hereda la historia del archivo eliminado.
+       artifact_id = raíz de identidad (estable, independiente del orden de entrada y del path actual)."""
     exists = path_in_tree(repo, sha, path)
     ev = path_events_exact(repo, sha, path)
+    empty={"lines_added":"","lines_deleted":"","churn":"","days_since_last_change":"",
+           "distinct_contributors":"","prior_commits_follow":"","commit_shas":[]}
     if not exists:
         had_delete = any(e[2]=="D" for e in ev)
-        return {"path":path,"eligibility_status":"no_elegible",
+        return {"path":path,"artifact_id":"","eligibility_status":"no_elegible",
                 "motivo":"eliminado" if had_delete else "no_nacido",
-                "identity_status":"n/a","episode_id":"","change_type":"","prior_commits":""}
+                "identity_status":"n/a","episode_id":"","change_type":"","prior_commits":"",**empty}
     births=[i for i,e in enumerate(ev) if e[2]=="A"]
+    full=_count_follow(repo,sha,path)
     if not births:
-        return {"path":path,"eligibility_status":"elegible","motivo":"",
+        return {"path":path,"artifact_id":path,"eligibility_status":"elegible","motivo":"",
                 "identity_status":"indeterminado","episode_id":path+"#ep?",
-                "change_type":"indeterminado","prior_commits":_count_follow(repo,sha,path)}
+                "change_type":"indeterminado","prior_commits":full,**empty}
     birth=ev[births[-1]]
     origin = born_by_rename(repo, birth[0], path)
-    full = _count_follow(repo, sha, path)
     if origin:
-        live_sha, live_path, reintro = walk_back(repo, sha, path)   # cadena de renombres
+        live_sha, live_path, reintro = walk_back(repo, sha, path)
     else:
         live_sha, live_path = birth[0], path
         reintro = any(i<births[-1] for i,e in enumerate(ev) if e[2]=="D")
     if reintro:
         identity="indeterminado_reintroduccion"
-        change_type="reintroduccion" + (" (cadena de renombres)" if origin else "")
-        pre = len(git(repo,"log","--oneline", f"{live_sha}^","--",live_path).splitlines())
-        prior = full - pre                                   # acota al episodio vivo (no cruza la baja)
-        ep_n = 2
+        change_type="reintroduccion" + (" (cadena de renombres)" if origin else ""); ep_n=2
     elif origin:
-        identity="sustentada_renombre"; change_type=f"renombre/movimiento (desde {origin})"
-        prior=full; ep_n=1
+        identity="sustentada_renombre"; change_type=f"renombre/movimiento (desde {origin})"; ep_n=1
     else:
-        identity="sustentada"; change_type="alta"; prior=full; ep_n=1
-    return {"path":path,"eligibility_status":"elegible","motivo":"",
-            "identity_status":identity,"episode_id":f"{path}#ep{ep_n}",
-            "change_type":change_type,"prior_commits":prior}
+        identity="sustentada"; change_type="alta"; ep_n=1
+    pc,add,dele,ch,dsc,contrib,shas = episode_metrics(repo,sha,cut_date,path,live_sha,live_path,reintro)
+    identity_root = live_path                      # id estable: raíz de la identidad
+    return {"path":path,"artifact_id":identity_root,"eligibility_status":"elegible","motivo":"",
+            "identity_status":identity,"episode_id":f"{identity_root}#ep{ep_n}",
+            "change_type":change_type,
+            "prior_commits":pc, "prior_commits_follow":full,
+            "lines_added":add,"lines_deleted":dele,"churn":ch,
+            "days_since_last_change":dsc,"distinct_contributors":contrib,"commit_shas":sorted(shas or [])}
 
 def _count_follow(repo, sha, path):
     return len(git(repo,"log","--oneline","--follow","-M90%", sha, "--", path).splitlines())
@@ -175,19 +209,35 @@ def run(repo, cortes_json, focus_sel, outdir):
                       ["corte","decision_sha","path_at_decision","en_arbol"],
                       [[name,sha,p,"SI"] for p in uni])
             manifest["cortes"][name]={"sha":sha,"universo_java":len(uni)}
-        # A2/A4: detalle de la selección de enfoque, por corte
-        detail=[]
+        # A4: dataset E2 completo (formato de contrato) + diferencias vs método heredado, por corte
+        project=os.path.basename(os.path.normpath(repo))
+        hdr=["project_id","artifact_id","episode_id","path_at_decision","decision_sha","decision_time",
+             "eligibility_status","motivo","identity_status","change_type",
+             "prior_commits","lines_added","lines_deleted","churn","days_since_last_change",
+             "distinct_contributors","prior_commits_follow_heredado"]
+        detail=[]; difs=[]
         for name,sha in resolved.items():
+            cut_date=git(repo,"show","-s","--format=%cs",sha).strip()
             for p in focus:
-                a=analyze(repo, sha, p)
-                detail.append([name,sha,p,a["eligibility_status"],a["motivo"],a["identity_status"],
-                               a["episode_id"],a["change_type"],a["prior_commits"]])
-        write_csv(os.path.join(staging,"E2_IDENTIDAD_ENFOQUE.csv"),
-                  ["corte","decision_sha","path_at_decision","eligibility_status","motivo",
-                   "identity_status","episode_id","change_type","prior_commits"], detail)
+                a=analyze(repo, sha, p, cut_date=cut_date)
+                detail.append([project,a["artifact_id"],a["episode_id"],p,sha,cut_date,
+                               a["eligibility_status"],a["motivo"],a["identity_status"],a["change_type"],
+                               a["prior_commits"],a["lines_added"],a["lines_deleted"],a["churn"],
+                               a["days_since_last_change"],a["distinct_contributors"],a["prior_commits_follow"]])
+                if a["eligibility_status"]=="elegible" and a["prior_commits"]!=a["prior_commits_follow"]:
+                    difs.append([name,sha,p,a["identity_status"],a["prior_commits"],a["prior_commits_follow"],
+                                 int(a["prior_commits_follow"])-int(a["prior_commits"])])
+        write_csv(os.path.join(staging,"E2_DATASET_CONTRATO.csv"), hdr, detail)
+        write_csv(os.path.join(staging,"E2_DIFERENCIAS_vs_HEREDADO.csv"),
+                  ["corte","decision_sha","path_at_decision","identity_status",
+                   "prior_commits_nuevo","prior_commits_heredado","sobre_atribucion"], difs)
+        # clave + registro de identidad que consume Yatana (E3)
+        write_csv(os.path.join(staging,"E2_REGISTRO_IDENTIDAD.csv"),
+                  ["project_id","artifact_id","episode_id","decision_sha","path_at_decision","identity_status"],
+                  [[r[0],r[1],r[2],r[4],r[3],r[8]] for r in detail if r[6]=="elegible"])
         # invariante: fila elegible nunca con prior_commits<1
-        bad=[r for r in detail if r[3]=="elegible" and (r[8]=="" or int(r[8])<1)]
-        if bad: die(f"invariante: filas elegibles con prior_commits<1: {[(b[0],b[2]) for b in bad]}",3)
+        bad=[r for r in detail if r[6]=="elegible" and (r[10]=="" or int(r[10])<1)]
+        if bad: die(f"invariante: filas elegibles con prior_commits<1: {[(r[0],r[3]) for r in bad]}",3)
         for f in sorted(os.listdir(staging)):
             manifest["salidas"][f]=sha256_full(os.path.join(staging,f))
         json.dump(manifest, open(os.path.join(staging,"RUN_MANIFEST.json"),"w",encoding="utf-8"),
@@ -253,6 +303,16 @@ def selftest(fixdir=None):
     chk("repo inexistente aborta", rc(["universe","/no/existe","cut-T1"])!=0)
     chk("tag/SHA inexistente aborta", rc(["universe",R,"cut-NADA"])!=0)
     chk("discrepancia tag/SHA aborta", rc(["universe",R,"cut-T1","--sha","0"*40])!=0)
+    # A5 reproducibilidad / robustez
+    r1=analyze(R,T3,"Gamma.java"); r2=analyze(R,T3,"Gamma.java")
+    chk("dos corridas identicas (determinismo)", r1==r2)
+    chk("artifact_id estable = raiz de identidad (Gamma -> Alpha)", g3["artifact_id"]=="Alpha.java")
+    bt1=analyze(R,T1,"Beta.java"); dt2=analyze(R,T2,"Delta.java")
+    chk("igual nº de commits (1) con distinto conjunto de SHAs",
+        bt1["prior_commits"]==1 and dt2["prior_commits"]==1 and set(bt1["commit_shas"])!=set(dt2["commit_shas"]))
+    c2sha=subprocess.run(["git","-C",R,"rev-list","-n1","cut-T2"],capture_output=True,text=True).stdout.strip()
+    chk("detached HEAD / SHA crudo aceptado", universe(R,c2sha)==["Delta.java","Gamma.java"])
+    chk("universo de T1 invariante ante commits posteriores", universe(R,T1)==["Alpha.java","Beta.java"])
     ok=all(c for _,c in cases)
     print("=== AUTOPRUEBA sprint3_e2.py (fixture controlado) ===")
     for n,c in cases: print(f"  [{'PASS' if c else 'FALLA'}] {n}")

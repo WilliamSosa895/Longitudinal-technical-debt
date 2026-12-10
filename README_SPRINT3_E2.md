@@ -3,6 +3,24 @@
 **Estudiante:** William Tehuatle Sosa · **Rama:** `sprint3-e2` · **Piloto:** Apache Commons Lang.
 **Punto de partida:** `sprint2-e2` (commit `37094cc`). Esta rama **no** sobrescribe el baseline.
 
+## A4 — Regeneración completa de E2
+
+`scripts/sprint3_e2.py run` regenera, por corte y **conforme a la identidad por episodios**, las seis
+métricas (`prior_commits`, `lines_added`, `lines_deleted`, `churn`, `days_since_last_change`,
+`distinct_contributors`), en formato de contrato (`E2_DATASET_CONTRATO.csv`). Se conserva el valor
+heredado (`--follow`) en `prior_commits_follow_heredado` y las diferencias se listan en
+`E2_DIFERENCIAS_vs_HEREDADO.csv` (p. ej. ClassUtils: 206 nuevo vs 208 heredado, por la reintroducción).
+Se exporta `E2_REGISTRO_IDENTIDAD.csv` (clave `project_id + artifact_id + episode_id + decision_sha`)
+para que la línea E3 lo consuma. El `artifact_id` es la **raíz de identidad** (estable, independiente del
+orden de entrada y del path actual).
+
+## A5 — Pruebas y reproducibilidad
+
+`--selftest` ejecuta **18 pruebas** (positivas y negativas) sobre el repositorio controlado: elegibilidad
+as-of, identidad/episodios, reintroducción, fallo seguro, **determinismo (dos corridas idénticas)**,
+**identificadores estables ante reordenamiento**, **igual nº de commits con distinto conjunto de SHAs**,
+**SHA crudo / detached HEAD aceptado** y **universo invariante ante commits posteriores al corte**.
+
 ## Qué resuelve este sprint (A1, A2, A3)
 
 - **A1 — Generación segura (fail-closed).** `scripts/sprint3_e2.py` valida repositorio, tag, SHA y su
