@@ -175,7 +175,7 @@ def lineage_events(repo, ident):
         for ln in raw.splitlines():
             if ln.startswith("@@"):
                 h,ci,ai,an,ae,par=ln[2:].split("|",5)
-                cur=h
+                ci,ai=iso_norm(ci),iso_norm(ai); cur=h
                 if h not in ev:
                     ev[h]={"sha":h,"committer_iso":ci,"author_iso":ai,"autor":an,"email":ae,
                            "merge":len(par.split())>1,"rutas":set(),"add":0,"del":0}
@@ -199,21 +199,43 @@ def lineage_events(repo, ident):
         for k in [k for k in e if k.startswith("_num_")]: del e[k]
     return sorted(ev.values(), key=lambda e:(e["committer_iso"],e["sha"]))
 
-from datetime import date as _date
+from datetime import date as _date, datetime as _dt, timezone as _tz
+def iso_norm(iso):
+    """Forma canónica del instante: las versiones recientes de Git escriben UTC como 'Z' y las
+       anteriores como '+00:00'. Se normaliza a '+00:00' para que el dato (y su huella) no dependa
+       de la versión de Git, y para que Python 3.8 lo pueda leer."""
+    iso=iso.strip()
+    return iso[:-1]+"+00:00" if iso.endswith("Z") else iso
+def _inst(iso):                                   # instante ISO-8601 con zona -> datetime con zona
+    return _dt.fromisoformat(iso_norm(iso))
+def _cut_instant(repo, sha):
+    """Instante COMPLETO del committer del corte, con zona (decision_time), en forma canónica."""
+    return _memo(("cut",repo,sha), lambda: iso_norm(git(repo,"show","-s","--format=%cI",sha)))
+def _ancestors(repo, sha):
+    """Conjunto de commits alcanzables desde el corte (el propio corte y sus ancestros).
+       Equivale a 'git merge-base --is-ancestor X corte' == 0 para cada X, en una sola consulta."""
+    return _memo(("anc",repo,sha), lambda: set(git(repo,"rev-list",sha).split()))
+def path_type(path):
+    """A3: clasificación de la ruta."""
+    if path.startswith("src/main/java/"): return "produccion"
+    if path.startswith("src/test/java/"): return "prueba"
+    return "otro"
 def _days(a,b):                                   # a,b = 'YYYY-MM-DD' ; devuelve a-b en días
     ya,ma,da=map(int,a.split('-')); yb,mb,db=map(int,b.split('-'))
     return (_date(ya,ma,da)-_date(yb,mb,db)).days
 
-def metrics_from_events(evs, cut_date):
-    """Las 6 métricas a partir de los eventos admitidos (reconstruibles fila por fila)."""
+def metrics_from_events(evs, cut_iso):
+    """Las 6 métricas a partir de los eventos admitidos (reconstruibles fila por fila).
+       days_since_last_change = días de CALENDARIO entre la fecha UTC del instante del corte y la
+       fecha UTC del instante de committer del último evento admitido (misma escala temporal)."""
     if not evs: return 0,0,0,0,None,0
     added=sum(e["add"] for e in evs); deleted=sum(e["del"] for e in evs)
     contrib=len(set(e["autor"] for e in evs))
-    last=max(e["committer_iso"][:10] for e in evs)
-    dsc=_days(cut_date,last) if cut_date else None
+    last=max(evs, key=lambda e:_inst(e["committer_iso"]))
+    dsc=(_inst(cut_iso).astimezone(_tz.utc).date()-_inst(last["committer_iso"]).astimezone(_tz.utc).date()).days
     return len(evs),added,deleted,added+deleted,dsc,contrib
 
-def analyze(repo, sha, path, cut_date=None):
+def analyze(repo, sha, path):
     """Identidad por linaje/episodio + las 6 métricas del episodio vivo (ver regla arriba)."""
     exists = path_in_tree(repo, sha, path)
     ev = path_events_exact(repo, sha, path)
@@ -221,7 +243,7 @@ def analyze(repo, sha, path, cut_date=None):
            "distinct_contributors":"","prior_commits_follow":"","commit_shas":[],"eventos":[],
            "transiciones":[]}
     if not exists:
-        motivo,change="no_nacido",""
+        motivo,change="no_nacido","ruta ausente del arbol del corte y sin eventos de esa ruta hasta el corte"
         if ev:
             last=ev[-1]
             if last[2]=="D":
@@ -253,7 +275,21 @@ def analyze(repo, sha, path, cut_date=None):
     cp=copy_candidate(repo,ident["root_sha"],ident["root_path"]) if ident["n"]==1 else None
     if cp: notes.append(f"copia candidata de {cp} (no hereda historia)")
     evs=lineage_events(repo,ident)
-    pc,add,dele,ch,dsc,contrib=metrics_from_events(evs,cut_date)
+    # A3: admisión temporal. Un evento se admite si es el corte o un ancestro suyo Y su instante
+    # de committer es <= al del corte. Una contradicción aísla la observación (no se publica como
+    # utilizable, no se inventa recencia negativa ni cero).
+    cut_iso=_cut_instant(repo,sha); tc=_inst(cut_iso); anc=_ancestors(repo,sha)
+    no_anc=[e["sha"] for e in evs if e["sha"] not in anc]
+    if no_anc: die(f"evento no ancestro del corte {sha[:12]} para {path}: {no_anc[:3]}",3)
+    tarde=[e for e in evs if _inst(e["committer_iso"])>tc]
+    if tarde:
+        det="; ".join(f"evento {e['sha'][:12]} committer {e['committer_iso']} > corte {sha[:12]} {cut_iso}" for e in tarde)
+        return {"path":path,"artifact_id":ident["root_path"],"eligibility_status":"no_elegible",
+                "motivo":"fecha_discordante","identity_status":identity,
+                "episode_id":f"{ident['root_path']}#ep{ident['n']}","change_type":"fecha discordante: "+det,
+                "prior_commits":"",**empty,"prior_commits_follow":full,"eventos":evs,
+                "transiciones":ident["transiciones"],"eventos_discordantes":[e["sha"] for e in tarde]}
+    pc,add,dele,ch,dsc,contrib=metrics_from_events(evs,cut_iso)
     return {"path":path,"artifact_id":ident["root_path"],"eligibility_status":"elegible","motivo":"",
             "identity_status":identity,"episode_id":f"{ident['root_path']}#ep{ident['n']}",
             "change_type":"; ".join(notes),
@@ -304,9 +340,13 @@ def run(repo, cortes_json, focus_sel, outdir):
         for name,sha in resolved.items():
             uni = universe(repo, sha)
             write_csv(os.path.join(staging,f"E2_UNIVERSO_{name}.csv"),
-                      ["corte","decision_sha","path_at_decision","en_arbol"],
-                      [[name,sha,p,"SI"] for p in uni])
-            manifest["cortes"][name]={"sha":sha,"universo_java":len(uni)}
+                      ["corte","decision_sha","path_at_decision","tipo","en_arbol"],
+                      [[name,sha,p,path_type(p),"SI"] for p in uni])
+            tipos=[path_type(p) for p in uni]
+            manifest["cortes"][name]={"tag":cortes[name].get("tag"),"sha":sha,
+                                      "decision_time":_cut_instant(repo,sha),
+                                      "universo_java":len(uni),"produccion":tipos.count("produccion"),
+                                      "pruebas":tipos.count("prueba"),"otros":tipos.count("otro")}
         # A4: dataset E2 completo (formato de contrato) + diferencias vs método heredado, por corte
         hdr=["project_id","artifact_id","episode_id","path_at_decision","decision_sha","decision_time",
              "eligibility_status","motivo","identity_status","change_type",
@@ -314,10 +354,10 @@ def run(repo, cortes_json, focus_sel, outdir):
              "distinct_contributors","prior_commits_follow_heredado"]
         detail=[]; difs=[]
         for name,sha in resolved.items():
-            cut_date=git(repo,"show","-s","--format=%cs",sha).strip()
+            cut_iso=_cut_instant(repo,sha)
             for p in focus:
-                a=analyze(repo, sha, p, cut_date=cut_date)
-                detail.append([project,a["artifact_id"],a["episode_id"],p,sha,cut_date,
+                a=analyze(repo, sha, p)
+                detail.append([project,a["artifact_id"],a["episode_id"],p,sha,cut_iso,
                                a["eligibility_status"],a["motivo"],a["identity_status"],a["change_type"],
                                a["prior_commits"],a["lines_added"],a["lines_deleted"],a["churn"],
                                a["days_since_last_change"],a["distinct_contributors"],a["prior_commits_follow"]])
@@ -398,8 +438,14 @@ def _mkrepo(dest):
     def w(name,text):
         with open(os.path.join(dest,name),"w",newline="\n") as f: f.write(text)
     def rm(name): os.remove(os.path.join(dest,name))
-    def commit(msg,date):
-        g("add","-A"); g("commit","-q","-m",msg,date=date); return g("rev-parse","HEAD")
+    def commit(msg,date,adate=None,hora="12:00:00",zona="-06:00"):
+        """date = fecha de committer; adate = fecha de autor (si difiere)."""
+        g("add","-A")
+        env=dict(os.environ); env["GIT_COMMITTER_DATE"]=f"{date}T{hora}{zona}"
+        env["GIT_AUTHOR_DATE"]=f"{adate or date}T{hora}{zona}"
+        r=subprocess.run(["git","-C",dest,"commit","-q","-m",msg],capture_output=True,text=True,env=env)
+        if r.returncode!=0: die(f"historia: commit -> {r.stderr.strip()[:160]}",4)
+        return g("rev-parse","HEAD")
     g("init","-q"); g("config","user.name","Fixture Bot"); g("config","user.email","fixture@example.com")
     g("config","commit.gpgsign","false"); g("config","core.autocrlf","false")
     return g,w,rm,commit
@@ -554,6 +600,75 @@ def casos(outdir, lang_repo=None):
     print(f"casos A2: {len(rows)-len(fallas)}/{len(rows)} cumplen -> {os.path.join(outdir,'casos_identidad.csv')}")
     return 1 if fallas else 0
 
+
+# ---------- A3: historias temporales controladas (anexo Sprint 3A, sección 4) ----------
+def build_a3_histories(base):
+    H={}
+    # 1) Fecha discordante: A con autor día 1 y committer día 5; descendiente que sólo toca B = corte (día 3)
+    d=os.path.join(base,"fecha_discordante"); g,w,rm,c=_mkrepo(d)
+    w("A.java","class A {}\n"); f1=c("c1: cambio de A (autor dia 1, committer dia 5)","2021-06-05",adate="2021-06-01")
+    w("B.java","class B {}\n"); f2=c("c2: descendiente que solo toca B; corte = dia 3","2021-06-03")
+    H["fecha_discordante"]={"repo":d,"cortes":{"T":f2},"shas":{"c1":f1,"c2":f2}}
+    # 2) Rama lateral NO fusionada con un cambio anterior al corte
+    d=os.path.join(base,"rama_lateral"); g,w,rm,c=_mkrepo(d)
+    w("A.java","class A {}\n"); l1=c("c1: alta de A","2021-07-01")
+    principal=g("rev-parse","--abbrev-ref","HEAD")
+    g("checkout","-q","-b","lateral"); w("A.java","class A { int lateral; }\n"); l2=c("c2: cambio de A en rama lateral (no se fusiona)","2021-07-02")
+    g("checkout","-q",principal); w("B.java","class B {}\n"); l3=c("c3: solo toca B; corte","2021-07-03")
+    H["rama_lateral"]={"repo":d,"cortes":{"T":l3},"shas":{"c1":l1,"c2":l2,"c3":l3}}
+    # 3) Re-ejecución as-of: corte con A presente; después se elimina A y se crea B
+    d=os.path.join(base,"reejecucion_asof"); g,w,rm,c=_mkrepo(d)
+    os.makedirs(os.path.join(d,"src/main/java"),exist_ok=True); os.makedirs(os.path.join(d,"src/test/java"),exist_ok=True)
+    w("src/main/java/A.java","class A {}\n"); w("src/test/java/ATest.java","class ATest {}\n")
+    s1=c("c1: alta de A (produccion) y ATest (prueba); corte","2021-08-01")
+    H["reejecucion_asof"]={"repo":d,"cortes":{"T":s1},"shas":{"c1":s1},"g":g,"w":w,"rm":rm,"c":c}
+    # 4) Recencia en una misma escala (UTC): evento 20:00 -06:00 del día 1 (= 02:00 UTC del día 2),
+    #    corte 03:00 UTC del día 2. En UTC ambos son el día 2 -> 0 días (con fechas locales saldría 1).
+    d=os.path.join(base,"recencia_utc"); g,w,rm,c=_mkrepo(d)
+    w("A.java","class A {}\n"); u1=c("c1: alta de A a las 20:00 -06:00 del dia 1","2021-09-01",hora="20:00:00",zona="-06:00")
+    w("B.java","class B {}\n"); u2=c("c2: corte a las 03:00 UTC del dia 2","2021-09-02",hora="03:00:00",zona="+00:00")
+    H["recencia_utc"]={"repo":d,"cortes":{"T":u2},"shas":{"c1":u1,"c2":u2}}
+    return H
+
+def evidencia_cortes(repo, cfg_path, focus_sel, run_dir, outdir):
+    """Evidencia A3 sobre el repositorio real: verificación tag/SHA, inventarios por tipo,
+       exclusiones con motivo (desde la salida publicada) y el caso F020 ByteSupplier."""
+    os.makedirs(outdir, exist_ok=True)
+    cfg=json.load(open(cfg_path,encoding="utf-8")); focus=[l.strip() for l in open(focus_sel,encoding="utf-8") if l.strip()]
+    rows=[]
+    for name,spec in cfg["cortes"].items():
+        sha=resolve_cut(repo, spec.get("tag") or spec.get("sha"), spec.get("sha"))
+        uni=universe(repo,sha); t=[path_type(p) for p in uni]
+        eleg=sum(1 for p in focus if path_in_tree(repo,sha,p))
+        rows.append([name,spec.get("tag",""),spec.get("sha",""),sha,"SI" if sha==spec.get("sha") else "NO",
+                     _cut_instant(repo,sha),len(uni),t.count("produccion"),t.count("prueba"),t.count("otro"),
+                     f"{eleg}/{len(focus)}"])
+    write_csv(os.path.join(outdir,"cortes_verificacion.csv"),
+              ["corte","tag","sha_configurado","sha_resuelto","coincide","decision_time","java_en_arbol",
+               "produccion","pruebas","otros","rutas_piloto_en_arbol"], rows)
+    import csv as _csv
+    ds=list(_csv.DictReader(open(os.path.join(run_dir,"E2_DATASET_CONTRATO.csv"),encoding="utf-8")))
+    exc=[[r["project_id"],[k for k,v in cfg["cortes"].items() if v.get("sha")==r["decision_sha"]][0],
+          r["decision_sha"],r["path_at_decision"],r["motivo"],r["change_type"]] for r in ds if r["eligibility_status"]!="elegible"]
+    write_csv(os.path.join(outdir,"exclusiones.csv"),["project_id","corte","decision_sha","ruta","motivo","detalle"],exc)
+    # F020 ByteSupplier: alta, ancestría y árbol en cada corte
+    p20="src/main/java/org/apache/commons/lang3/function/ByteSupplier.java"
+    f=[]
+    if p20 in focus:
+        alta=git(repo,"log","--diff-filter=A","--format=%H|%cI",*[resolve_cut(repo,v.get("tag") or v.get("sha"),v.get("sha")) for v in cfg["cortes"].values()][-1:],"--",p20).split()
+        alta_sha,alta_iso=alta[-1].split("|"); alta_iso=iso_norm(alta_iso)
+        for name,spec in cfg["cortes"].items():
+            sha=spec["sha"]; anc=git_raw(repo,"merge-base","--is-ancestor",alta_sha,sha).returncode
+            a=analyze(repo,sha,p20)
+            f.append([name,sha,alta_sha,alta_iso,{0:"si",1:"no"}.get(anc,f"error rc={anc}"),
+                      "SI" if path_in_tree(repo,sha,p20) else "NO",a["eligibility_status"],a["motivo"],
+                      a["prior_commits"],a["days_since_last_change"],";".join(x[:10] for x in a["commit_shas"])])
+        write_csv(os.path.join(outdir,"F020_ByteSupplier.csv"),
+                  ["corte","decision_sha","commit_alta","instante_alta","alta_es_ancestro_del_corte",
+                   "en_arbol_del_corte","eligibility_status","motivo","prior_commits","days_since_last_change","shas"],f)
+    print(f"evidencia A3 -> {outdir} (cortes={len(rows)}, exclusiones={len(exc)}, F020={len(f)} filas)")
+    return 0
+
 # ---------- AUTOPRUEBA (positivas + negativas) sobre el fixture ----------
 def selftest(fixdir=None):
     fixdir = fixdir or os.path.join(tempfile.mkdtemp(prefix="fix_"),"repo")
@@ -638,6 +753,49 @@ def selftest(fixdir=None):
     def _reg(o): return sorted(open(os.path.join(o,"run","E2_REGISTRO_IDENTIDAD.csv"),encoding="utf-8").read().splitlines())
     chk("A2 estabilidad: mismas claves con orden invertido y en otra carpeta",
         os.path.isdir(os.path.join(o1,"run")) and _reg(o1)==_reg(o2))
+    # A3 instantes: 'Z' (Git reciente) y '+00:00' (Git anterior) son el mismo instante y el mismo texto
+    chk("A3 instante UTC 'Z' se normaliza a '+00:00' (independiente de la version de Git)",
+        iso_norm("2021-09-02T03:00:00Z")=="2021-09-02T03:00:00+00:00"
+        and _inst("2021-09-02T03:00:00Z")==_inst("2021-09-02T03:00:00+00:00")
+        and iso_norm("2021-06-05T12:00:00-06:00")=="2021-06-05T12:00:00-06:00")
+    # A3 cortes y temporalidad (resultados esperados definidos a mano)
+    H3=build_a3_histories(os.path.join(tempfile.mkdtemp(prefix="hist3_"),"h"))
+    h=H3["fecha_discordante"]; fa=analyze(h["repo"],h["cortes"]["T"],"A.java"); fb=analyze(h["repo"],h["cortes"]["T"],"B.java")
+    chk("A3 fecha discordante: A aislada (no elegible, motivo fecha_discordante)",
+        fa["eligibility_status"]=="no_elegible" and fa["motivo"]=="fecha_discordante")
+    chk("A3 fecha discordante: muestra ambos SHA e instantes",
+        h["shas"]["c1"][:12] in fa["change_type"] and h["shas"]["c2"][:12] in fa["change_type"]
+        and "2021-06-05T12:00:00-06:00" in fa["change_type"] and "2021-06-03T12:00:00-06:00" in fa["change_type"])
+    chk("A3 fecha discordante: sin recencia inventada (ni -2 ni 0)", fa["days_since_last_change"]=="")
+    chk("A3 fecha discordante: B del mismo corte sigue elegible", fb["eligibility_status"]=="elegible" and fb["prior_commits"]==1)
+    cfgd=_wr("disc.json", json.dumps({"project_id":"fixture","cortes":{"T":{"sha":h["cortes"]["T"]}}}))
+    od=os.path.join(a1,"disc"); rc(["run",h["repo"],cfgd,_wr("ab.txt","A.java\nB.java\n"),od])
+    _reg=open(os.path.join(od,"run","E2_REGISTRO_IDENTIDAD.csv"),encoding="utf-8").read()
+    chk("A3 fecha discordante: A excluida del conjunto utilizable (registro)", "B.java" in _reg and ",A.java," not in _reg)
+    h=H3["rama_lateral"]; la=analyze(h["repo"],h["cortes"]["T"],"A.java")
+    chk("A3 rama lateral no fusionada no aporta eventos",
+        la["commit_shas"]==[h["shas"]["c1"]] and h["shas"]["c2"] not in la["commit_shas"] and la["days_since_last_change"]==2)
+    h=H3["recencia_utc"]; ru=analyze(h["repo"],h["cortes"]["T"],"A.java")
+    chk("A3 recencia en UTC: 20:00 -06:00 (dia 1) vs 03:00 UTC (dia 2) = 0 dias, elegible",
+        ru["eligibility_status"]=="elegible" and ru["days_since_last_change"]==0)
+    h=H3["reejecucion_asof"]; cfgs=_wr("asof.json", json.dumps({"project_id":"fixture","cortes":{"T":{"sha":h["cortes"]["T"]}}}))
+    sel=_wr("asof.txt","src/main/java/A.java\nsrc/main/java/B.java\n")
+    oa,ob=os.path.join(a1,"asof1"),os.path.join(a1,"asof2")
+    rc(["run",h["repo"],cfgs,sel,oa])
+    h["rm"]("src/main/java/A.java"); h["w"]("src/main/java/B.java","class B {}\n"); h["c"]("c2: elimina A y crea B","2021-08-02")
+    rc(["run",h["repo"],cfgs,sel,ob])
+    def _rd(o,f): return open(os.path.join(o,"run",f),encoding="utf-8").read()
+    chk("A3 re-ejecucion as-of: mismo corte da los mismos datos tras borrar A y crear B",
+        all(_rd(oa,f)==_rd(ob,f) for f in ("E2_DATASET_CONTRATO.csv","E2_REGISTRO_IDENTIDAD.csv","E2_UNIVERSO_T.csv"))
+        and "src/main/java/A.java" in _rd(ob,"E2_REGISTRO_IDENTIDAD.csv") and "B.java" not in _rd(ob,"E2_REGISTRO_IDENTIDAD.csv"))
+    chk("A3 universo clasificado: 1 produccion y 1 prueba",
+        [l.split(",")[3] for l in _rd(oa,"E2_UNIVERSO_T.csv").splitlines()[1:]]==["produccion","prueba"])
+    det=os.path.join(tempfile.mkdtemp(prefix="detached_"),"clon")
+    subprocess.run(["git","clone","-q",R,det],check=True); subprocess.run(["git","-C",det,"checkout","-q","--detach",T3],check=True)
+    _k=lambda a:{k:a[k] for k in ("artifact_id","episode_id","identity_status","prior_commits","lines_added",
+                                  "lines_deleted","churn","days_since_last_change","distinct_contributors","commit_shas")}
+    chk("A3 HEAD separado con SHA exacto = mismo calculo que el tag",
+        all(_k(analyze(det,T3,p))==_k(analyze(R,resolve_cut(R,"cut-T3"),p)) for p in ("Gamma.java","Beta.java","Delta.java")))
     # A5 reproducibilidad / robustez
     r1=analyze(R,T3,"Gamma.java"); r2=analyze(R,T3,"Gamma.java")
     chk("dos corridas identicas (determinismo)", r1==r2)
@@ -670,6 +828,8 @@ if __name__=="__main__":
     if cmd=="identity":
         repo=a[1]; ensure_repo(repo); sha=resolve_cut(repo,a[2],opt("--sha"))
         print(json.dumps(analyze(repo,sha,a[3]), ensure_ascii=False, indent=2)); sys.exit(0)
+    if cmd=="cortes":
+        sys.exit(evidencia_cortes(a[1],a[2],a[3],a[4],a[5]))   # repo cortes.json seleccion run_dir salida
     if cmd=="casos":
         sys.exit(casos(a[1], opt("--lang-repo")))   # salida [--lang-repo repos/commons-lang]
     if cmd=="run":

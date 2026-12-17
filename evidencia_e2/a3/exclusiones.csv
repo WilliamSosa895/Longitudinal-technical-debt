@@ -1,0 +1,2 @@
+project_id,corte,decision_sha,ruta,motivo,detalle
+commons-lang,T3,5b59487808d0b86a94ad7a1ebd4c200e09b7be09,src/main/java/org/apache/commons/lang3/function/ByteSupplier.java,no_nacido,ruta ausente del arbol del corte y sin eventos de esa ruta hasta el corte
