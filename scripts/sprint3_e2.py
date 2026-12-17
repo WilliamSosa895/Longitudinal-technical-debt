@@ -65,123 +65,206 @@ def universe(repo, sha, ext=".java"):
     files = [l for l in git(repo,"ls-tree","-r","--name-only",sha).splitlines() if l.endswith(ext)]
     return sorted(files)
 
-# ---------- A2: identidad por episodios ----------
+# ---------- A2: identidad por LINAJES y EPISODIOS ----------
+# Regla (documentada en LONGITUDINAL_DATA_CONTRACT.md):
+#  * Un LINAJE empieza en un ALTA VERDADERA (creación que no es renombre) y continúa por
+#    RENOMBRES/MOVIMIENTOS detectados con similitud >= 90 % (git -M90%) en el commit completo.
+#  * artifact_id = ruta raíz del linaje (donde ocurrió el alta verdadera).
+#  * episode_id  = <ruta raíz>#ep<n>, n = número de ALTAS VERDADERAS en esa ruta hasta la raíz
+#    (1, 2, 3, ...). Así una ruta reutilizada o un archivo reintroducido abre un episodio nuevo.
+#  * La vida anterior en la misma ruta pudo terminar en BAJA (eliminación -> reintroducción,
+#    continuidad lógica incierta) o en TRASLADO (renombre hacia otra ruta -> la ruta se reutiliza
+#    para un archivo distinto). Ambos casos se distinguen y quedan registrados.
+#  * Las métricas se calculan SEGMENTO POR SEGMENTO del linaje (ruta vigente entre dos
+#    transiciones), nunca con --follow: una ruta reutilizada no mezcla historias.
+_CACHE={}
+def _memo(key, fn):
+    if key not in _CACHE: _CACHE[key]=fn()
+    return _CACHE[key]
+
 def path_events_exact(repo, sha, path):
     """Altas/bajas del PATH EXACTO (sin --follow) hasta el corte, cronológicas.
        Sin --follow, un renombre-hacia-el-path se ve como una alta (A) de ese path."""
-    raw = git(repo,"log","--reverse","--name-status","--diff-filter=AD",
-              "--format=@@%H|%cs", sha, "--", path)
-    ev=[]; cur=None
-    for ln in raw.splitlines():
-        if ln.startswith("@@"):
-            h,d=ln[2:].split("|"); cur=(h,d)
-        elif ln.strip() and cur:
-            ev.append((cur[0],cur[1],ln.split("\t")[0]))   # 'A' o 'D'
-    return ev
+    def f():
+        raw = git(repo,"log","--reverse","--name-status","--diff-filter=AD",
+                  "--format=@@%H|%cs", sha, "--", path)
+        ev=[]; cur=None
+        for ln in raw.splitlines():
+            if ln.startswith("@@"):
+                h,d=ln[2:].split("|"); cur=(h,d)
+            elif ln.strip() and cur:
+                ev.append((cur[0],cur[1],ln.split("\t")[0]))   # 'A' o 'D'
+        return ev
+    return _memo(("ev",repo,sha,path),f)
+
+def commit_renames(repo, c):
+    """Renombres (R, similitud >= 90 %) del commit COMPLETO: [(origen, destino), ...].
+       Se mira todo el commit (sin pathspec) porque un renombre sólo se ve con ambos lados."""
+    def f():
+        out=git(repo,"show","--name-status","-M90%","--format=",c)
+        return [(p[1],p[2]) for p in (ln.split("\t") for ln in out.splitlines())
+                if p and p[0].startswith("R") and len(p)>=3]
+    return _memo(("ren",repo,c),f)
 
 def born_by_rename(repo, birth_sha, path):
-    """Si el commit de nacimiento renombró OTRO archivo hacia este path, devuelve el origen.
-       Se mira el commit completo (sin pathspec): el renombre sólo se detecta viendo ambos lados."""
-    out = git(repo,"show","--name-status","-M90%","--format=", birth_sha)
-    for ln in out.splitlines():
-        p=ln.split("\t")
-        if p and p[0].startswith("R") and len(p)>=3 and p[2]==path:
-            return p[1]
+    for src,dst in commit_renames(repo,birth_sha):
+        if dst==path: return src
     return None
 
-def walk_back(repo, sha, path, max_hops=20):
-    """Camina la identidad hacia atrás por renombres (que --follow no sigue de forma fiable).
-       Devuelve (live_birth_sha, live_birth_path, hubo_baja_antes_del_nacimiento_vivo)."""
-    cur_path=path; cur_ref=sha; seen_delete=False; live_sha=None; live_path=None
+def moved_away(repo, del_sha, path):
+    """Si en ese commit la ruta se renombró hacia otra, devuelve el destino (TRASLADO, no baja)."""
+    for src,dst in commit_renames(repo,del_sha):
+        if src==path: return dst
+    return None
+
+def copy_candidate(repo, birth_sha, path):
+    """Copia candidata (git -C90% --find-copies-harder). Sólo se REGISTRA: la copia no hereda historia."""
+    def f():
+        out=git(repo,"show","--name-status","-C90%","--find-copies-harder","--format=",birth_sha)
+        for p in (ln.split("\t") for ln in out.splitlines()):
+            if p and p[0].startswith("C") and len(p)>=3 and p[2]==path: return p[1]
+        return None
+    return _memo(("cp",repo,birth_sha,path),f)
+
+def trace_identity(repo, sha, path, max_hops=50):
+    """Reconstruye el linaje de 'path' en el corte 'sha', hacia atrás.
+       Devuelve dict con: root_path, root_sha, n (vida en la ruta raíz), prev_end
+       (None | 'baja' | 'traslado' | 'incertidumbre'), transiciones (cronológicas) y
+       segmentos [(ruta, sha_inicio, sha_fin)]. None si no hay alta visible (indeterminado)."""
+    cur_path=path; cur_ref=sha; hops=[]
     for _ in range(max_hops):
-        ev = path_events_exact(repo, cur_ref, cur_path)   # A/D del path exacto hasta cur_ref
+        ev=path_events_exact(repo,cur_ref,cur_path)
         births=[i for i,e in enumerate(ev) if e[2]=="A"]
-        if not births:
-            break
-        live_idx=births[-1]; birth=ev[live_idx]
-        live_sha, live_path = birth[0], cur_path
-        if any(i<live_idx for i,e in enumerate(ev) if e[2]=="D"):
-            seen_delete=True; break                        # reintroducción en este mismo path
-        origin = born_by_rename(repo, birth[0], cur_path)
-        if origin:                                         # saltar al origen del renombre
-            cur_path=origin; cur_ref=birth[0]+"^"; continue
-        break                                              # alta verdadera, sin baja previa
-    return live_sha, live_path, seen_delete
+        if not births: return None
+        bi=births[-1]; b=ev[bi]
+        origin=born_by_rename(repo,b[0],cur_path)
+        if origin:                                   # continuación del linaje: saltar al origen
+            hops.append({"tipo":"renombre","sha":b[0],"fecha":b[1],"origen":origin,"destino":cur_path})
+            cur_path=origin; cur_ref=b[0]+"^"; continue
+        # ALTA VERDADERA = raíz del linaje
+        n=1+sum(1 for e in ev[:bi] if e[2]=="A" and not born_by_rename(repo,e[0],cur_path))
+        prev_end=None
+        if bi>0:
+            last=ev[bi-1]
+            if last[2]=="D": prev_end="traslado" if moved_away(repo,last[0],cur_path) else "baja"
+            else: prev_end="incertidumbre"
+        trans=[{"tipo":"alta","sha":b[0],"fecha":b[1],"origen":"","destino":cur_path}]+list(reversed(hops))
+        segs=[]; start=b[0]; p=cur_path
+        for h in reversed(hops):
+            segs.append((p,start,h["sha"])); p=h["destino"]; start=h["sha"]
+        segs.append((p,start,sha))
+        return {"root_path":cur_path,"root_sha":b[0],"n":n,"prev_end":prev_end,
+                "transiciones":trans,"segmentos":segs}
+    die(f"cadena de identidad de más de {max_hops} saltos para {path}; revisar manualmente",3)
+
+def _has_parent(repo, c):
+    return _memo(("par",repo,c), lambda: len(git(repo,"rev-list","--parents","-n1",c).split())>1)
+
+def lineage_events(repo, ident):
+    """Eventos ADMITIDOS del linaje: commits que tocan la ruta vigente de cada segmento,
+       acotados a [inicio, fin] del segmento. Un commit se cuenta UNA vez (conjunto por SHA).
+       Historial COMPLETO (--full-history): Git no poda ramas laterales.
+       Fusiones (merge) NO cuentan (--no-merges): su cambio ya está en los commits de la rama
+       lateral; contarlas duplicaría el mismo cambio. Transiciones de renombre: líneas medidas
+       con ambos lados del renombre (-M90%)."""
+    ev={}; rename_shas={t["sha"]:t for t in ident["transiciones"] if t["tipo"]=="renombre"}
+    for path,start,end in ident["segmentos"]:
+        rng=[end] + ([f"^{start}^"] if _has_parent(repo,start) else [])
+        raw=git(repo,"log","--full-history","--no-merges","--numstat","-M90%","--format=@@%H|%cI|%aI|%an|%ae|%P",*rng,"--",path)
+        cur=None
+        for ln in raw.splitlines():
+            if ln.startswith("@@"):
+                h,ci,ai,an,ae,par=ln[2:].split("|",5)
+                cur=h
+                if h not in ev:
+                    ev[h]={"sha":h,"committer_iso":ci,"author_iso":ai,"autor":an,"email":ae,
+                           "merge":len(par.split())>1,"rutas":set(),"add":0,"del":0}
+                ev[h]["rutas"].add(path)
+            elif ln.strip() and cur and cur not in rename_shas:
+                q=ln.split("\t")
+                if len(q)>=3 and q[0].isdigit() and q[1].isdigit() and not ev[cur].get("_num_"+path):
+                    ev[cur]["add"]+=int(q[0]); ev[cur]["del"]+=int(q[1]); ev[cur]["_num_"+path]=1
+    for h,t in rename_shas.items():                  # líneas del renombre con ambos lados
+        if h in ev:
+            out=git(repo,"diff","--numstat","-M90%",f"{h}^",h,"--",t["origen"],t["destino"])
+            a=d=0
+            for ln in out.splitlines():
+                q=ln.split("\t")
+                if len(q)>=3 and q[0].isdigit() and q[1].isdigit(): a+=int(q[0]); d+=int(q[1])
+            ev[h]["add"],ev[h]["del"]=a,d
+            ev[h]["tipo"]="renombre"
+    for h,e in ev.items():
+        e.setdefault("tipo","alta" if h==ident["root_sha"] else ("fusion" if e["merge"] else "modificacion"))
+        e["rutas"]=sorted(e["rutas"])
+        for k in [k for k in e if k.startswith("_num_")]: del e[k]
+    return sorted(ev.values(), key=lambda e:(e["committer_iso"],e["sha"]))
 
 from datetime import date as _date
 def _days(a,b):                                   # a,b = 'YYYY-MM-DD' ; devuelve a-b en días
     ya,ma,da=map(int,a.split('-')); yb,mb,db=map(int,b.split('-'))
     return (_date(ya,ma,da)-_date(yb,mb,db)).days
 
-def episode_metrics(repo, sha, cut_date, path, live_sha, live_path, reintro):
-    """Las 6 métricas del EPISODIO VIVO, acotadas (una reintroducción no cruza la baja).
-       Devuelve (prior, added, deleted, churn, days_since, contrib, set(shas))."""
-    raw = git(repo,"log","--follow","-M90%","--numstat","--format=@@%H|%cs|%an", sha, "--", path)
-    commits=[]; cur=None; add=dele=0
-    for ln in raw.splitlines():
-        if ln.startswith("@@"):
-            if cur: commits.append((cur[0],cur[1],cur[2],add,dele))
-            h,d,a=ln[2:].split("|",2); cur=(h,d,a); add=dele=0
-        elif ln.strip() and cur:
-            q=ln.split("\t")
-            if len(q)>=2 and q[0].isdigit() and q[1].isdigit(): add+=int(q[0]); dele+=int(q[1])
-    if cur: commits.append((cur[0],cur[1],cur[2],add,dele))
-    if reintro:                                   # excluir los commits previos a la re-alta
-        pre=set(git(repo,"log","--format=%H", f"{live_sha}^","--",live_path).splitlines())
-        live=[c for c in commits if c[0] not in pre]
-    else:
-        live=commits
-    if not live: return 0,0,0,0,None,0,set()
-    added=sum(c[3] for c in live); deleted=sum(c[4] for c in live)
-    contrib=len(set(c[2] for c in live))
-    last=max(c[1] for c in live)
+def metrics_from_events(evs, cut_date):
+    """Las 6 métricas a partir de los eventos admitidos (reconstruibles fila por fila)."""
+    if not evs: return 0,0,0,0,None,0
+    added=sum(e["add"] for e in evs); deleted=sum(e["del"] for e in evs)
+    contrib=len(set(e["autor"] for e in evs))
+    last=max(e["committer_iso"][:10] for e in evs)
     dsc=_days(cut_date,last) if cut_date else None
-    return len(live),added,deleted,added+deleted,dsc,contrib,set(c[0] for c in live)
+    return len(evs),added,deleted,added+deleted,dsc,contrib
 
 def analyze(repo, sha, path, cut_date=None):
-    """Identidad por episodios + las 6 métricas del episodio vivo.
-       Renombre = CONTINUACIÓN; reintroducción (alta tras baja, aun a través de renombres) abre
-       episodio nuevo y NO hereda la historia del archivo eliminado.
-       artifact_id = raíz de identidad (estable, independiente del orden de entrada y del path actual)."""
+    """Identidad por linaje/episodio + las 6 métricas del episodio vivo (ver regla arriba)."""
     exists = path_in_tree(repo, sha, path)
     ev = path_events_exact(repo, sha, path)
     empty={"lines_added":"","lines_deleted":"","churn":"","days_since_last_change":"",
-           "distinct_contributors":"","prior_commits_follow":"","commit_shas":[]}
+           "distinct_contributors":"","prior_commits_follow":"","commit_shas":[],"eventos":[],
+           "transiciones":[]}
     if not exists:
-        had_delete = any(e[2]=="D" for e in ev)
-        return {"path":path,"artifact_id":"","eligibility_status":"no_elegible",
-                "motivo":"eliminado" if had_delete else "no_nacido",
-                "identity_status":"n/a","episode_id":"","change_type":"","prior_commits":"",**empty}
-    births=[i for i,e in enumerate(ev) if e[2]=="A"]
+        motivo,change="no_nacido",""
+        if ev:
+            last=ev[-1]
+            if last[2]=="D":
+                dst=moved_away(repo,last[0],path)
+                motivo,change=("trasladado",f"trasladado a {dst} ({last[0][:12]})") if dst \
+                              else ("eliminado",f"baja ({last[0][:12]})")
+            else:
+                motivo,change="incertidumbre","ultimo evento no es baja"
+        return {"path":path,"artifact_id":"","eligibility_status":"no_elegible","motivo":motivo,
+                "identity_status":"n/a","episode_id":"","change_type":change,"prior_commits":"",**empty}
     full=_count_follow(repo,sha,path)
-    if not births:
+    ident=trace_identity(repo,sha,path)
+    if ident is None:
         return {"path":path,"artifact_id":path,"eligibility_status":"elegible","motivo":"",
                 "identity_status":"indeterminado","episode_id":path+"#ep?",
-                "change_type":"indeterminado","prior_commits":full,**empty}
-    birth=ev[births[-1]]
-    origin = born_by_rename(repo, birth[0], path)
-    if origin:
-        live_sha, live_path, reintro = walk_back(repo, sha, path)
+                "change_type":"indeterminado (sin alta visible)","prior_commits":full,**empty}
+    renamed=any(t["tipo"]=="renombre" for t in ident["transiciones"])
+    notes=[]
+    if ident["n"]>=2 and ident["prev_end"]=="baja":
+        identity="indeterminado_reintroduccion"; notes.append("reintroduccion tras baja")
+    elif ident["n"]>=2 and ident["prev_end"]=="incertidumbre":
+        identity="indeterminado"; notes.append("vida previa sin cierre claro")
     else:
-        live_sha, live_path = birth[0], path
-        reintro = any(i<births[-1] for i,e in enumerate(ev) if e[2]=="D")
-    if reintro:
-        identity="indeterminado_reintroduccion"
-        change_type="reintroduccion" + (" (cadena de renombres)" if origin else ""); ep_n=2
-    elif origin:
-        identity="sustentada_renombre"; change_type=f"renombre/movimiento (desde {origin})"; ep_n=1
-    else:
-        identity="sustentada"; change_type="alta"; ep_n=1
-    pc,add,dele,ch,dsc,contrib,shas = episode_metrics(repo,sha,cut_date,path,live_sha,live_path,reintro)
-    identity_root = live_path                      # id estable: raíz de la identidad
-    return {"path":path,"artifact_id":identity_root,"eligibility_status":"elegible","motivo":"",
-            "identity_status":identity,"episode_id":f"{identity_root}#ep{ep_n}",
-            "change_type":change_type,
+        identity="sustentada_renombre" if renamed else "sustentada"
+        if ident["n"]>=2: notes.append("ruta reutilizada tras traslado")
+        notes.append("alta")
+    if renamed:
+        notes.append(f"{sum(1 for t in ident['transiciones'] if t['tipo']=='renombre')} renombre(s) desde {ident['root_path']}")
+    cp=copy_candidate(repo,ident["root_sha"],ident["root_path"]) if ident["n"]==1 else None
+    if cp: notes.append(f"copia candidata de {cp} (no hereda historia)")
+    evs=lineage_events(repo,ident)
+    pc,add,dele,ch,dsc,contrib=metrics_from_events(evs,cut_date)
+    return {"path":path,"artifact_id":ident["root_path"],"eligibility_status":"elegible","motivo":"",
+            "identity_status":identity,"episode_id":f"{ident['root_path']}#ep{ident['n']}",
+            "change_type":"; ".join(notes),
             "prior_commits":pc, "prior_commits_follow":full,
             "lines_added":add,"lines_deleted":dele,"churn":ch,
-            "days_since_last_change":dsc,"distinct_contributors":contrib,"commit_shas":sorted(shas or [])}
+            "days_since_last_change":dsc,"distinct_contributors":contrib,
+            "commit_shas":sorted(e["sha"] for e in evs),"eventos":evs,
+            "transiciones":ident["transiciones"]}
 
 def _count_follow(repo, sha, path):
+    """Valor HEREDADO (git log --follow -M90%), sólo para comparar contra el método nuevo."""
     return len(git(repo,"log","--oneline","--follow","-M90%", sha, "--", path).splitlines())
 
 # ---------- A1: ejecución con staging -> promote ----------
@@ -193,13 +276,18 @@ def sha256_full(path):
 def write_csv(path, header, rows):
     import csv
     with open(path,"w",newline="",encoding="utf-8") as f:
-        w=csv.writer(f); w.writerow(header); w.writerows(rows)
+        w=csv.writer(f, lineterminator="\n")   # LF siempre: mismas huellas en Windows y Linux
+        w.writerow(header); w.writerows(rows)
 
 def run(repo, cortes_json, focus_sel, outdir):
     """A3: universo elegible por corte (todo el árbol). A2/A4: detalle de identidad y
        prior_commits para la selección de enfoque (casos de desarrollo/regresión)."""
     ensure_repo(repo)
-    cortes = json.load(open(cortes_json, encoding="utf-8"))
+    cfg = json.load(open(cortes_json, encoding="utf-8"))
+    if not isinstance(cfg,dict) or not cfg.get("project_id") or "cortes" not in cfg:
+        die("configuración inválida: se requiere {\"project_id\": ..., \"cortes\": {...}} "
+            "(el project_id NO se toma del nombre de la carpeta)",2)
+    project=str(cfg["project_id"]); cortes=cfg["cortes"]
     if not cortes: die("plan de cortes vacío: no hay cortes que generar (insumo incompleto)",2)
     resolved={name: resolve_cut(repo, spec.get("tag") or spec.get("sha"), spec.get("sha"))
               for name,spec in cortes.items()}
@@ -209,7 +297,7 @@ def run(repo, cortes_json, focus_sel, outdir):
     if dup: die(f"rutas duplicadas en la selección (clave en conflicto, no se publica): {dup}",2)
     staging = tempfile.mkdtemp(prefix="stg_")
     try:
-        manifest={"repo":os.path.abspath(repo),"cortes":{},"salidas":{},
+        manifest={"project_id":project,"repo":os.path.abspath(repo),"cortes":{},"salidas":{},
                   "regla_identidad":"episodios por alta/baja/renombre; reintroduccion no hereda historia; prior_commits del episodio vivo",
                   "nota_cohorte":"la seleccion de enfoque es de desarrollo/regresion (no muestra confirmatoria); el universo elegible se deriva del arbol de cada corte"}
         # A3: universo por corte (rápido: todo el árbol)
@@ -220,7 +308,6 @@ def run(repo, cortes_json, focus_sel, outdir):
                       [[name,sha,p,"SI"] for p in uni])
             manifest["cortes"][name]={"sha":sha,"universo_java":len(uni)}
         # A4: dataset E2 completo (formato de contrato) + diferencias vs método heredado, por corte
-        project=os.path.basename(os.path.normpath(repo))
         hdr=["project_id","artifact_id","episode_id","path_at_decision","decision_sha","decision_time",
              "eligibility_status","motivo","identity_status","change_type",
              "prior_commits","lines_added","lines_deleted","churn","days_since_last_change",
@@ -237,6 +324,7 @@ def run(repo, cortes_json, focus_sel, outdir):
                 if a["eligibility_status"]=="elegible" and a["prior_commits"]!=a["prior_commits_follow"]:
                     difs.append([name,sha,p,a["identity_status"],a["prior_commits"],a["prior_commits_follow"],
                                  int(a["prior_commits_follow"])-int(a["prior_commits"])])
+        check_keys(detail)          # A2: clave completa y única; si hay conflicto NO se publica
         write_csv(os.path.join(staging,"E2_DATASET_CONTRATO.csv"), hdr, detail)
         write_csv(os.path.join(staging,"E2_DIFERENCIAS_vs_HEREDADO.csv"),
                   ["corte","decision_sha","path_at_decision","identity_status",
@@ -296,6 +384,176 @@ def build_fixture_py(dest):
     w("Gamma.java","class Gamma { void x(){} }\n"); w("Beta.java","class Beta { String s; }\n")
     g("add","-A"); g("commit","-q","-m","c4: modifica Gamma; reintroduce Beta", date="2020-04-01"); g("tag","cut-T3")
 
+# ---------- A2: historias pequeñas controladas (anexo Sprint 3A, sección 3) ----------
+def _mkrepo(dest):
+    """Repositorio temporal determinista (mismas fechas/autor => mismos SHA en cualquier equipo)."""
+    if os.path.isdir(dest): shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(dest)
+    def g(*args, date=None):
+        env=dict(os.environ)
+        if date: env["GIT_AUTHOR_DATE"]=env["GIT_COMMITTER_DATE"]=f"{date}T12:00:00-06:00"
+        r=subprocess.run(["git","-C",dest,*args],capture_output=True,text=True,env=env)
+        if r.returncode!=0: die(f"historia: git {' '.join(args)} -> {r.stderr.strip()[:160]}",4)
+        return r.stdout.strip()
+    def w(name,text):
+        with open(os.path.join(dest,name),"w",newline="\n") as f: f.write(text)
+    def rm(name): os.remove(os.path.join(dest,name))
+    def commit(msg,date):
+        g("add","-A"); g("commit","-q","-m",msg,date=date); return g("rev-parse","HEAD")
+    g("init","-q"); g("config","user.name","Fixture Bot"); g("config","user.email","fixture@example.com")
+    g("config","commit.gpgsign","false"); g("config","core.autocrlf","false")
+    return g,w,rm,commit
+
+A1_TXT="class A {\n  int primero;\n  int uno = 1;\n}\n"
+A2_TXT="class A {\n  String segundo;\n  double dos = 2.0;\n  long extra;\n}\n"
+
+def build_a2_histories(base):
+    """Construye las historias del anexo y devuelve, por caso, el repo, sus cortes y lo ESPERADO
+       (definido a mano ANTES de ejecutar el extractor)."""
+    H={}
+    # 1) Tres vidas: alta -> baja -> alta distinta -> baja -> tercera alta
+    d=os.path.join(base,"tres_vidas"); g,w,rm,c=_mkrepo(d)
+    w("A.java","class A {\n  int vida = 1;\n}\n");                         v1=c("c1: alta 1 de A","2021-01-01")
+    rm("A.java");                                                           b1=c("c2: baja 1 de A","2021-01-02")
+    w("A.java","class A {\n  String vida = \"dos\";\n  long x;\n}\n");     v2=c("c3: alta 2 de A (contenido distinto)","2021-01-03")
+    rm("A.java");                                                           b2=c("c4: baja 2 de A","2021-01-04")
+    w("A.java","class A {\n  double vida3;\n  char c;\n  boolean b;\n}\n"); v3=c("c5: alta 3 de A","2021-01-05")
+    H["tres_vidas"]={"repo":d,"cortes":{"V1":v1,"B1":b1,"V2":v2,"B2":b2,"V3":v3},"esperado":[
+        ("V1","A.java",{"identity_status":"sustentada","episode_id":"A.java#ep1","prior_commits":1,"commit_shas":[v1]}),
+        ("B1","A.java",{"eligibility_status":"no_elegible","motivo":"eliminado"}),
+        ("V2","A.java",{"identity_status":"indeterminado_reintroduccion","episode_id":"A.java#ep2","prior_commits":1,"commit_shas":[v2]}),
+        ("B2","A.java",{"eligibility_status":"no_elegible","motivo":"eliminado"}),
+        ("V3","A.java",{"identity_status":"indeterminado_reintroduccion","episode_id":"A.java#ep3","prior_commits":1,"commit_shas":[v3]})]}
+    # 2) Renombres encadenados: alta A -> A a B -> B a C -> C vuelve a A
+    d=os.path.join(base,"renombres_encadenados"); g,w,rm,c=_mkrepo(d)
+    w("A.java",A1_TXT);  r1=c("c1: alta de A","2021-02-01")
+    g("mv","A.java","B.java"); r2=c("c2: A pasa a B","2021-02-02")
+    g("mv","B.java","C.java"); r3=c("c3: B pasa a C","2021-02-03")
+    g("mv","C.java","A.java"); r4=c("c4: C vuelve a A","2021-02-04")
+    H["renombres_encadenados"]={"repo":d,"cortes":{"TB":r2,"TC":r3,"TA":r4},"esperado":[
+        ("TB","B.java",{"identity_status":"sustentada_renombre","episode_id":"A.java#ep1","prior_commits":2}),
+        ("TC","C.java",{"identity_status":"sustentada_renombre","episode_id":"A.java#ep1","prior_commits":3,"commit_shas":sorted([r1,r2,r3])}),
+        ("TA","A.java",{"identity_status":"sustentada_renombre","episode_id":"A.java#ep1","prior_commits":4,"commit_shas":sorted([r1,r2,r3,r4])}),
+        ("TA","C.java",{"eligibility_status":"no_elegible","motivo":"trasladado"})]}
+    # 3) Ruta anterior: tras A -> B, se consultan ambas rutas en ese corte
+    d=os.path.join(base,"ruta_anterior"); g,w,rm,c=_mkrepo(d)
+    w("A.java",A1_TXT); a1=c("c1: alta de A","2021-03-01")
+    g("mv","A.java","B.java"); a2=c("c2: A se traslada a B","2021-03-02")
+    H["ruta_anterior"]={"repo":d,"cortes":{"T":a2},"esperado":[
+        ("T","A.java",{"eligibility_status":"no_elegible","motivo":"trasladado","change_type_contiene":"trasladado a B.java"}),
+        ("T","B.java",{"identity_status":"sustentada_renombre","episode_id":"A.java#ep1","prior_commits":2,"commit_shas":sorted([a1,a2])})]}
+    # 4) Copia: se crea A y después se copia su contenido en B conservando A
+    d=os.path.join(base,"copia"); g,w,rm,c=_mkrepo(d)
+    w("A.java",A1_TXT); k1=c("c1: alta de A","2021-04-01")
+    w("B.java",A1_TXT); k2=c("c2: copia de A en B (A se conserva)","2021-04-02")
+    H["copia"]={"repo":d,"cortes":{"T":k2},"esperado":[
+        ("T","A.java",{"identity_status":"sustentada","episode_id":"A.java#ep1","prior_commits":1,"commit_shas":[k1]}),
+        ("T","B.java",{"identity_status":"sustentada","episode_id":"B.java#ep1","prior_commits":1,"commit_shas":[k2],
+                       "change_type_contiene":"copia candidata de A.java"})]}
+    # 5) Reutilización de rutas: A -> mueve A a B -> crea otro A -> mueve el segundo A a D -> devuelve B a A
+    d=os.path.join(base,"reutilizacion_rutas"); g,w,rm,c=_mkrepo(d)
+    w("A.java",A1_TXT); u1=c("c1: alta del primer A","2021-05-01")
+    g("mv","A.java","B.java"); u2=c("c2: mueve A a B","2021-05-02")
+    w("A.java",A2_TXT); u3=c("c3: crea otro A (contenido distinto)","2021-05-03")
+    g("mv","A.java","D.java"); u4=c("c4: mueve el segundo A a D","2021-05-04")
+    g("mv","B.java","A.java"); u5=c("c5: devuelve B a A","2021-05-05")
+    H["reutilizacion_rutas"]={"repo":d,"cortes":{"T":u5},"esperado":[
+        ("T","A.java",{"identity_status":"sustentada_renombre","episode_id":"A.java#ep1","prior_commits":3,"commit_shas":sorted([u1,u2,u5])}),
+        ("T","D.java",{"identity_status":"sustentada_renombre","episode_id":"A.java#ep2","prior_commits":2,"commit_shas":sorted([u3,u4]),
+                       "change_type_contiene":"ruta reutilizada tras traslado"})]}
+    return H
+
+def check_expected(a, exp):
+    """Compara lo observado contra lo esperado. Devuelve lista de discrepancias (vacía = cumple)."""
+    bad=[]
+    for k,v in exp.items():
+        if k=="change_type_contiene":
+            if v not in a.get("change_type",""): bad.append(f"change_type sin '{v}'")
+        elif a.get(k)!=v: bad.append(f"{k}: esperado {v} / observado {a.get(k)}")
+    return bad
+
+def eval_a2(H, project_id="fixture"):
+    """Ejecuta el extractor sobre cada historia. Filas de evidencia + verificación de claves distintas."""
+    rows=[]
+    for caso,h in H.items():
+        for corte,ruta,exp in h["esperado"]:
+            sha=h["cortes"][corte]; a=analyze(h["repo"],sha,ruta)
+            bad=check_expected(a,exp)
+            rows.append({"caso":caso,"corte":corte,"decision_sha":sha,"ruta":ruta,"project_id":project_id,
+                         "artifact_id":a["artifact_id"],"episode_id":a["episode_id"],
+                         "eligibility_status":a["eligibility_status"],"motivo":a["motivo"],
+                         "identity_status":a["identity_status"],"prior_commits":a["prior_commits"],
+                         "shas_incluidos":";".join(s[:10] for s in a["commit_shas"]),
+                         "razon":a["change_type"],
+                         "esperado":"; ".join(f"{k}={v if k!='commit_shas' else ';'.join(s[:10] for s in v)}" for k,v in exp.items()),
+                         "estado":"cumple" if not bad else "falla","detalle":"; ".join(bad)})
+    return rows
+
+def a2_rows_by(rows, caso, corte, ruta):
+    return [r for r in rows if r["caso"]==caso and r["corte"]==corte and r["ruta"]==ruta][0]
+
+def check_keys(rows):
+    """A2: cada fila elegible con clave COMPLETA y ÚNICA (project, artifact, episode, decision_sha).
+       rows: listas con el orden de E2_DATASET_CONTRATO. Si hay conflicto -> NO se publica."""
+    keys=[(r[0],r[1],r[2],r[4]) for r in rows if r[6]=="elegible"]
+    incompletas=[k for k in keys if any(x in ("",None) for x in k)]
+    if incompletas: die(f"claves incompletas (no se publica): {incompletas[:5]}",3)
+    vistos={}; conflictos=[]
+    for r in rows:
+        if r[6]!="elegible": continue
+        k=(r[0],r[1],r[2],r[4])
+        if k in vistos: conflictos.append((k,vistos[k],r[3]))
+        else: vistos[k]=r[3]
+    if conflictos:
+        die("conflicto de claves: dos rutas comparten clave (caso pendiente, no se publica): "
+            + "; ".join(f"{k[1]}|{k[2]}|{k[3][:12]} <- {p1} y {p2}" for k,p1,p2 in conflictos[:5]),3)
+    return True
+
+def casos(outdir, lang_repo=None):
+    """Evidencia A2: construye las historias, ejecuta el extractor y escribe
+       casos_identidad.csv + la secuencia de commits de cada historia."""
+    os.makedirs(outdir, exist_ok=True)
+    base=os.path.join(tempfile.mkdtemp(prefix="hist_"),"h")
+    H=build_a2_histories(base); rows=eval_a2(H)
+    hist_dir=os.path.join(outdir,"historias"); os.makedirs(hist_dir, exist_ok=True)
+    for caso,h in H.items():
+        log=git(h["repo"],"log","--reverse","-M90%","--name-status","--format=%n%H %cs %s")
+        cortes="\n".join(f"corte {k} = {v}" for k,v in h["cortes"].items())
+        with open(os.path.join(hist_dir,f"{caso}.txt"),"w",encoding="utf-8",newline="\n") as f:
+            f.write(f"# Historia '{caso}' (reproducible: scripts/sprint3_e2.py casos <salida>)\n{cortes}\n{log}\n")
+    # estabilidad: mismo proyecto y SHA => mismas claves, sin importar el orden ni la carpeta
+    h=H["reutilizacion_rutas"]; sha=h["cortes"]["T"]
+    otro=os.path.join(tempfile.mkdtemp(prefix="otra_carpeta_"),"clon")
+    subprocess.run(["git","clone","-q",h["repo"],otro],check=True)
+    k1=[(analyze(h["repo"],sha,p)["artifact_id"],analyze(h["repo"],sha,p)["episode_id"]) for p in ["A.java","D.java"]]
+    k2=[(analyze(otro,sha,p)["artifact_id"],analyze(otro,sha,p)["episode_id"]) for p in ["D.java","A.java"]]
+    ok=sorted(k1)==sorted(k2) and len(set(k1))==2
+    rows.append({"caso":"estabilidad","corte":"T","decision_sha":sha,"ruta":"A.java,D.java (orden invertido y otra carpeta)",
+                 "project_id":"fixture","artifact_id":"","episode_id":" | ".join(f"{a}->{e}" for a,e in sorted(k2)),
+                 "eligibility_status":"","motivo":"","identity_status":"","prior_commits":"","shas_incluidos":"",
+                 "razon":"claves iguales en ambas pruebas y distintas entre A y D","esperado":"mismas claves",
+                 "estado":"cumple" if ok else "falla","detalle":""})
+    if lang_repo:      # caso real: FailableFunctionsTest.java -> FailableTest.java (fuera de las 30 rutas)
+        T3=resolve_cut(lang_repo,"rel/commons-lang-3.18.0"); T4=resolve_cut(lang_repo,"rel/commons-lang-3.19.0")
+        old="src/test/java/org/apache/commons/lang3/function/FailableFunctionsTest.java"
+        new="src/test/java/org/apache/commons/lang3/function/FailableTest.java"
+        a3=analyze(lang_repo,T3,old); a4o=analyze(lang_repo,T4,old); a4n=analyze(lang_repo,T4,new)
+        cont= a3["episode_id"]==a4n["episode_id"] and a4o["motivo"]=="trasladado"
+        for corte,sha_c,ruta,a in (("T3",T3,old,a3),("T4",T4,old,a4o),("T4",T4,new,a4n)):
+            rows.append({"caso":"real_FailableFunctionsTest","corte":corte,"decision_sha":sha_c,"ruta":ruta,
+                         "project_id":"commons-lang","artifact_id":a["artifact_id"],"episode_id":a["episode_id"],
+                         "eligibility_status":a["eligibility_status"],"motivo":a["motivo"],
+                         "identity_status":a["identity_status"],"prior_commits":a["prior_commits"],
+                         "shas_incluidos":f"{len(a['commit_shas'])} commits","razon":a["change_type"],
+                         "esperado":"continuidad: mismo episodio en T3 (ruta vieja) y T4 (ruta nueva); ruta vieja trasladada en T4",
+                         "estado":"cumple" if cont else "falla","detalle":""})
+    cols=["caso","corte","decision_sha","ruta","project_id","artifact_id","episode_id","eligibility_status","motivo",
+          "identity_status","prior_commits","shas_incluidos","razon","esperado","estado","detalle"]
+    write_csv(os.path.join(outdir,"casos_identidad.csv"), cols, [[r[c] for c in cols] for r in rows])
+    fallas=[r for r in rows if r["estado"]!="cumple"]
+    print(f"casos A2: {len(rows)-len(fallas)}/{len(rows)} cumplen -> {os.path.join(outdir,'casos_identidad.csv')}")
+    return 1 if fallas else 0
+
 # ---------- AUTOPRUEBA (positivas + negativas) sobre el fixture ----------
 def selftest(fixdir=None):
     fixdir = fixdir or os.path.join(tempfile.mkdtemp(prefix="fix_"),"repo")
@@ -327,7 +585,10 @@ def selftest(fixdir=None):
     # A1 lectura de Git vs ausencia: una ruta ausente es False; un error de lectura ABORTA
     chk("ruta ausente en el arbol = False (no error)", path_in_tree(R,T1,"NoExiste.java")==False)
     def _exits(fn):
-        try: fn(); return False
+        import io, contextlib
+        try:
+            with contextlib.redirect_stderr(io.StringIO()): fn()
+            return False
         except SystemExit: return True
     chk("error de lectura de Git se detiene (no es no_nacido)",
         _exits(lambda: path_in_tree(R,"deadbeef"*5,"Alpha.java")))
@@ -337,12 +598,14 @@ def selftest(fixdir=None):
         p=os.path.join(a1,name)
         with open(p,"w",newline="\n") as f: f.write(text)
         return p
-    cj=_wr("cortes.json", json.dumps({"T1":{"sha":T1}}))
-    cj_vacio=_wr("vacio.json","{}")
+    cj=_wr("cortes.json", json.dumps({"project_id":"fixture","cortes":{"T1":{"sha":T1}}}))
+    cj_vacio=_wr("vacio.json", json.dumps({"project_id":"fixture","cortes":{}}))
+    cj_sin_pid=_wr("sin_pid.json", json.dumps({"T1":{"sha":T1}}))
     fsel=_wr("focus.txt","Beta.java\n")
     sel_vacia=_wr("sel_vacia.txt","\n  \n")
     sel_dup=_wr("sel_dup.txt","Beta.java\nBeta.java\n")
     out=os.path.join(a1,"out")
+    chk("configuracion sin project_id se rechaza", rc(["run",R,cj_sin_pid,fsel,out])!=0)
     chk("plan de cortes vacio se rechaza", rc(["run",R,cj_vacio,fsel,out])!=0)
     chk("seleccion vacia se rechaza", rc(["run",R,cj,sel_vacia,out])!=0)
     chk("ruta duplicada en la seleccion se rechaza", rc(["run",R,cj,sel_dup,out])!=0)
@@ -354,6 +617,27 @@ def selftest(fixdir=None):
     chk("fallo posterior conserva intacta la salida valida previa",
         os.path.isfile(_m2p) and open(_m2p,encoding="utf-8").read()==_m1
         and not os.path.isdir(os.path.join(out,"run.new")) and not os.path.isdir(os.path.join(out,"run.bak")))
+    # A2 historias controladas (resultados esperados definidos a mano)
+    H=build_a2_histories(os.path.join(tempfile.mkdtemp(prefix="hist_"),"h"))
+    rows=eval_a2(H)
+    for caso in H:
+        rc_=[r for r in rows if r["caso"]==caso]
+        chk(f"A2 {caso}: {sum(r['estado']=='cumple' for r in rc_)}/{len(rc_)} consultas como se esperaba",
+            all(r["estado"]=="cumple" for r in rc_))
+    ra=a2_rows_by(rows,"reutilizacion_rutas","T","A.java"); rd=a2_rows_by(rows,"reutilizacion_rutas","T","D.java")
+    chk("A2 reutilizacion: A y D vivos con claves distintas", (ra["artifact_id"],ra["episode_id"])!=(rd["artifact_id"],rd["episode_id"]))
+    chk("A2 conflicto de claves bloquea la publicacion",
+        _exits(lambda: check_keys([["p","A.java","A.java#ep1","A.java","s"+"0"*39,"","elegible"],
+                                   ["p","A.java","A.java#ep1","D.java","s"+"0"*39,"","elegible"]])))
+    hr=H["reutilizacion_rutas"]; cfgr=_wr("reuso.json", json.dumps({"project_id":"fixture","cortes":{"T":{"sha":hr["cortes"]["T"]}}}))
+    s_ad=_wr("ad.txt","A.java\nD.java\n"); s_da=_wr("da.txt","D.java\nA.java\n")
+    otro=os.path.join(tempfile.mkdtemp(prefix="otra_carpeta_"),"clon_movido")
+    subprocess.run(["git","clone","-q",hr["repo"],otro],check=True)
+    o1,o2=os.path.join(a1,"est1"),os.path.join(a1,"est2")
+    rc(["run",hr["repo"],cfgr,s_ad,o1]); rc(["run",otro,cfgr,s_da,o2])
+    def _reg(o): return sorted(open(os.path.join(o,"run","E2_REGISTRO_IDENTIDAD.csv"),encoding="utf-8").read().splitlines())
+    chk("A2 estabilidad: mismas claves con orden invertido y en otra carpeta",
+        os.path.isdir(os.path.join(o1,"run")) and _reg(o1)==_reg(o2))
     # A5 reproducibilidad / robustez
     r1=analyze(R,T3,"Gamma.java"); r2=analyze(R,T3,"Gamma.java")
     chk("dos corridas identicas (determinismo)", r1==r2)
@@ -386,6 +670,8 @@ if __name__=="__main__":
     if cmd=="identity":
         repo=a[1]; ensure_repo(repo); sha=resolve_cut(repo,a[2],opt("--sha"))
         print(json.dumps(analyze(repo,sha,a[3]), ensure_ascii=False, indent=2)); sys.exit(0)
+    if cmd=="casos":
+        sys.exit(casos(a[1], opt("--lang-repo")))   # salida [--lang-repo repos/commons-lang]
     if cmd=="run":
         sys.exit(run(a[1],a[2],a[3],a[4]))   # repo cortes.json seleccion_enfoque.txt salida
     die(f"comando desconocido: {cmd}",2)

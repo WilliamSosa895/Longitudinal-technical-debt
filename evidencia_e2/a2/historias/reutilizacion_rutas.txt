@@ -1,0 +1,23 @@
+# Historia 'reutilizacion_rutas' (reproducible: scripts/sprint3_e2.py casos <salida>)
+corte T = 5f28bd75da880bd7e629cd9a31ac63cae968b8d4
+
+e7a55945df0df9a8ea94696776da29c1df6e4910 2021-05-01 c1: alta del primer A
+
+A	A.java
+
+462d98730c8e13b7e8a00e946a32d842887345ab 2021-05-02 c2: mueve A a B
+
+R100	A.java	B.java
+
+949eb3afb7274f473e0c3d7ec4bd4e08938a5b19 2021-05-03 c3: crea otro A (contenido distinto)
+
+A	A.java
+
+7a0e3e3824049c2311c1e329ec4733d148a60f45 2021-05-04 c4: mueve el segundo A a D
+
+R100	A.java	D.java
+
+5f28bd75da880bd7e629cd9a31ac63cae968b8d4 2021-05-05 c5: devuelve B a A
+
+R100	B.java	A.java
+

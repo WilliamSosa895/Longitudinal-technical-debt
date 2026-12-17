@@ -1,0 +1,11 @@
+# Historia 'copia' (reproducible: scripts/sprint3_e2.py casos <salida>)
+corte T = a74a8921cc0e952fce66bbe60051823e890c8b3c
+
+73943ccfc548c4978eb946db38f28135ebfc5dba 2021-04-01 c1: alta de A
+
+A	A.java
+
+a74a8921cc0e952fce66bbe60051823e890c8b3c 2021-04-02 c2: copia de A en B (A se conserva)
+
+A	B.java
+

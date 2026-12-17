@@ -1,0 +1,11 @@
+# Historia 'ruta_anterior' (reproducible: scripts/sprint3_e2.py casos <salida>)
+corte T = ddf95e36bb728aed3dca602533f6beb682e29aeb
+
+b1017515f33f883afab7d92fac831ed1645eb5e7 2021-03-01 c1: alta de A
+
+A	A.java
+
+ddf95e36bb728aed3dca602533f6beb682e29aeb 2021-03-02 c2: A se traslada a B
+
+R100	A.java	B.java
+

@@ -1,0 +1,21 @@
+# Historia 'renombres_encadenados' (reproducible: scripts/sprint3_e2.py casos <salida>)
+corte TB = 49c2fe093734d77fb6210b4c3aa9fcea882f4b0d
+corte TC = 82b9bd2b033b69faf717915de07f79e03886c01b
+corte TA = d19902fcbbfda24b482f9a7ced06b0f6999c8c89
+
+5d630ea8b79c93933b119ef369e8d86409a9bc22 2021-02-01 c1: alta de A
+
+A	A.java
+
+49c2fe093734d77fb6210b4c3aa9fcea882f4b0d 2021-02-02 c2: A pasa a B
+
+R100	A.java	B.java
+
+82b9bd2b033b69faf717915de07f79e03886c01b 2021-02-03 c3: B pasa a C
+
+R100	B.java	C.java
+
+d19902fcbbfda24b482f9a7ced06b0f6999c8c89 2021-02-04 c4: C vuelve a A
+
+R100	C.java	A.java
+

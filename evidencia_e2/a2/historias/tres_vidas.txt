@@ -1,0 +1,27 @@
+# Historia 'tres_vidas' (reproducible: scripts/sprint3_e2.py casos <salida>)
+corte V1 = cd97d1eea9c7dab07aeba58d3af147ccfb6b9df4
+corte B1 = e8ecb4118c9962eea2d16775ad79726662df506a
+corte V2 = 497744880db2b4cbcd27bb01eeb194d1812d51e5
+corte B2 = c93b1a217f81439cfeec7963e4ebd3850f61eb49
+corte V3 = db9556d07239193186a2fd2c58b5d253ac34c89f
+
+cd97d1eea9c7dab07aeba58d3af147ccfb6b9df4 2021-01-01 c1: alta 1 de A
+
+A	A.java
+
+e8ecb4118c9962eea2d16775ad79726662df506a 2021-01-02 c2: baja 1 de A
+
+D	A.java
+
+497744880db2b4cbcd27bb01eeb194d1812d51e5 2021-01-03 c3: alta 2 de A (contenido distinto)
+
+A	A.java
+
+c93b1a217f81439cfeec7963e4ebd3850f61eb49 2021-01-04 c4: baja 2 de A
+
+D	A.java
+
+db9556d07239193186a2fd2c58b5d253ac34c89f 2021-01-05 c5: alta 3 de A
+
+A	A.java
+
