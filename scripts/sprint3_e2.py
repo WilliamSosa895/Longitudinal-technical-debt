@@ -52,7 +52,13 @@ def resolve_cut(repo, ref, expected_sha=None):
     return sha
 
 def path_in_tree(repo, sha, path):
-    return git_raw(repo,"cat-file","-e",f"{sha}:{path}").returncode == 0
+    """True si la ruta existe en el árbol del corte; False si está ausente.
+       A1: un error de lectura de Git (rc != 0, p. ej. 128) NO es 'ausente' -> ABORTA,
+       para no clasificar un fallo de lectura como 'no_nacido'."""
+    r = git_raw(repo,"ls-tree","--name-only",sha,"--",path)
+    if r.returncode != 0:
+        die(f"error de lectura de Git para '{path}' en {sha[:12]} (rc={r.returncode}): {r.stderr.strip()[:160]}")
+    return bool(r.stdout.strip())
 
 # ---------- A3: universo elegible del árbol del corte ----------
 def universe(repo, sha, ext=".java"):
@@ -194,9 +200,13 @@ def run(repo, cortes_json, focus_sel, outdir):
        prior_commits para la selección de enfoque (casos de desarrollo/regresión)."""
     ensure_repo(repo)
     cortes = json.load(open(cortes_json, encoding="utf-8"))
+    if not cortes: die("plan de cortes vacío: no hay cortes que generar (insumo incompleto)",2)
     resolved={name: resolve_cut(repo, spec.get("tag") or spec.get("sha"), spec.get("sha"))
               for name,spec in cortes.items()}
     focus=[l.strip() for l in open(focus_sel, encoding="utf-8") if l.strip()]
+    if not focus: die("selección de enfoque vacía: no hay rutas que analizar (insumo incompleto)",2)
+    dup=sorted({p for p in focus if focus.count(p)>1})
+    if dup: die(f"rutas duplicadas en la selección (clave en conflicto, no se publica): {dup}",2)
     staging = tempfile.mkdtemp(prefix="stg_")
     try:
         manifest={"repo":os.path.abspath(repo),"cortes":{},"salidas":{},
@@ -242,9 +252,20 @@ def run(repo, cortes_json, focus_sel, outdir):
             manifest["salidas"][f]=sha256_full(os.path.join(staging,f))
         json.dump(manifest, open(os.path.join(staging,"RUN_MANIFEST.json"),"w",encoding="utf-8"),
                   indent=2, ensure_ascii=False)
-        run_dir=os.path.join(outdir,"run")
-        if os.path.isdir(run_dir): shutil.rmtree(run_dir)
-        os.makedirs(outdir, exist_ok=True); shutil.move(staging, run_dir)
+        # A1: promoción ATÓMICA. La salida válida previa se conserva hasta que la nueva
+        # esté completa; si la activación falla, se restaura la previa (nunca se queda sin salida).
+        os.makedirs(outdir, exist_ok=True)
+        run_dir=os.path.join(outdir,"run"); new_dir=run_dir+".new"; bak_dir=run_dir+".bak"
+        if os.path.isdir(new_dir): shutil.rmtree(new_dir)
+        shutil.move(staging, new_dir)                      # nueva salida lista, aún no activa
+        if os.path.isdir(bak_dir): shutil.rmtree(bak_dir)
+        if os.path.isdir(run_dir): os.rename(run_dir, bak_dir)   # preserva la válida previa
+        try:
+            os.rename(new_dir, run_dir)                     # activación
+        except Exception as e:
+            if os.path.isdir(bak_dir): os.rename(bak_dir, run_dir)   # restaura la previa
+            die(f"fallo al activar la nueva salida; se conservó la salida válida anterior: {e}",3)
+        shutil.rmtree(bak_dir, ignore_errors=True)
         print(f"OK: promovido {run_dir}; cortes={list(resolved)}; enfoque={len(focus)} archivos x {len(resolved)} cortes.")
         return 0
     except SystemExit:
@@ -303,6 +324,36 @@ def selftest(fixdir=None):
     chk("repo inexistente aborta", rc(["universe","/no/existe","cut-T1"])!=0)
     chk("tag/SHA inexistente aborta", rc(["universe",R,"cut-NADA"])!=0)
     chk("discrepancia tag/SHA aborta", rc(["universe",R,"cut-T1","--sha","0"*40])!=0)
+    # A1 lectura de Git vs ausencia: una ruta ausente es False; un error de lectura ABORTA
+    chk("ruta ausente en el arbol = False (no error)", path_in_tree(R,T1,"NoExiste.java")==False)
+    def _exits(fn):
+        try: fn(); return False
+        except SystemExit: return True
+    chk("error de lectura de Git se detiene (no es no_nacido)",
+        _exits(lambda: path_in_tree(R,"deadbeef"*5,"Alpha.java")))
+    # A1 run(): insumos incompletos y rutas duplicadas se rechazan antes de publicar
+    a1=tempfile.mkdtemp(prefix="a1_")
+    def _wr(name, text):
+        p=os.path.join(a1,name)
+        with open(p,"w",newline="\n") as f: f.write(text)
+        return p
+    cj=_wr("cortes.json", json.dumps({"T1":{"sha":T1}}))
+    cj_vacio=_wr("vacio.json","{}")
+    fsel=_wr("focus.txt","Beta.java\n")
+    sel_vacia=_wr("sel_vacia.txt","\n  \n")
+    sel_dup=_wr("sel_dup.txt","Beta.java\nBeta.java\n")
+    out=os.path.join(a1,"out")
+    chk("plan de cortes vacio se rechaza", rc(["run",R,cj_vacio,fsel,out])!=0)
+    chk("seleccion vacia se rechaza", rc(["run",R,cj,sel_vacia,out])!=0)
+    chk("ruta duplicada en la seleccion se rechaza", rc(["run",R,cj,sel_dup,out])!=0)
+    # A1 promocion atomica: una ejecucion fallida NO destruye la salida valida previa
+    chk("ejecucion valida publica run/", rc(["run",R,cj,fsel,out])==0 and os.path.isdir(os.path.join(out,"run")))
+    _m1=open(os.path.join(out,"run","RUN_MANIFEST.json"),encoding="utf-8").read()
+    rc(["run",R,cj,sel_dup,out])   # intento fallido posterior
+    _m2p=os.path.join(out,"run","RUN_MANIFEST.json")
+    chk("fallo posterior conserva intacta la salida valida previa",
+        os.path.isfile(_m2p) and open(_m2p,encoding="utf-8").read()==_m1
+        and not os.path.isdir(os.path.join(out,"run.new")) and not os.path.isdir(os.path.join(out,"run.bak")))
     # A5 reproducibilidad / robustez
     r1=analyze(R,T3,"Gamma.java"); r2=analyze(R,T3,"Gamma.java")
     chk("dos corridas identicas (determinismo)", r1==r2)
