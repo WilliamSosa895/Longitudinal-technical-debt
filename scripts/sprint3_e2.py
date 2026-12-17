@@ -178,7 +178,7 @@ def lineage_events(repo, ident):
                 ci,ai=iso_norm(ci),iso_norm(ai); cur=h
                 if h not in ev:
                     ev[h]={"sha":h,"committer_iso":ci,"author_iso":ai,"autor":an,"email":ae,
-                           "merge":len(par.split())>1,"rutas":set(),"add":0,"del":0}
+                           "padres":par.split(),"merge":len(par.split())>1,"rutas":set(),"add":0,"del":0}
                 ev[h]["rutas"].add(path)
             elif ln.strip() and cur and cur not in rename_shas:
                 q=ln.split("\t")
@@ -192,10 +192,10 @@ def lineage_events(repo, ident):
                 q=ln.split("\t")
                 if len(q)>=3 and q[0].isdigit() and q[1].isdigit(): a+=int(q[0]); d+=int(q[1])
             ev[h]["add"],ev[h]["del"]=a,d
-            ev[h]["tipo"]="renombre"
+            ev[h]["tipo"]="renombre"; ev[h]["ruta_vigente"]=f"{t['origen']} -> {t['destino']}"
     for h,e in ev.items():
         e.setdefault("tipo","alta" if h==ident["root_sha"] else ("fusion" if e["merge"] else "modificacion"))
-        e["rutas"]=sorted(e["rutas"])
+        e["rutas"]=sorted(e["rutas"]); e.setdefault("ruta_vigente",";".join(e["rutas"]))
         for k in [k for k in e if k.startswith("_num_")]: del e[k]
     return sorted(ev.values(), key=lambda e:(e["committer_iso"],e["sha"]))
 
@@ -290,18 +290,161 @@ def analyze(repo, sha, path):
                 "prior_commits":"",**empty,"prior_commits_follow":full,"eventos":evs,
                 "transiciones":ident["transiciones"],"eventos_discordantes":[e["sha"] for e in tarde]}
     pc,add,dele,ch,dsc,contrib=metrics_from_events(evs,cut_iso)
+    excl=excluded_events(repo,sha,path,ident,[e["sha"] for e in evs])
     return {"path":path,"artifact_id":ident["root_path"],"eligibility_status":"elegible","motivo":"",
             "identity_status":identity,"episode_id":f"{ident['root_path']}#ep{ident['n']}",
             "change_type":"; ".join(notes),
             "prior_commits":pc, "prior_commits_follow":full,
             "lines_added":add,"lines_deleted":dele,"churn":ch,
             "days_since_last_change":dsc,"distinct_contributors":contrib,
-            "commit_shas":sorted(e["sha"] for e in evs),"eventos":evs,
+            "commit_shas":sorted(e["sha"] for e in evs),"eventos":evs,"eventos_excluidos":excl,
             "transiciones":ident["transiciones"]}
+
+def follow_events(repo, sha, path, sim="90%"):
+    """Eventos que atribuye 'git log --follow -M<sim>' (método HEREDADO); sólo para comparar/explicar."""
+    def f():
+        raw=git(repo,"log","--follow",f"-M{sim}","--numstat","--format=@@%H|%P|%cI|%aI|%an",sha,"--",path)
+        out=[]; cur=None
+        for ln in raw.splitlines():
+            if ln.startswith("@@"):
+                h,par,ci,ai,an=ln[2:].split("|",4)
+                cur={"sha":h,"padres":par.split(),"committer_iso":iso_norm(ci),"author_iso":iso_norm(ai),
+                     "autor":an,"add":0,"del":0}; out.append(cur)
+            elif ln.strip() and cur:
+                q=ln.split("\t")
+                if len(q)>=3 and q[0].isdigit() and q[1].isdigit(): cur["add"]+=int(q[0]); cur["del"]+=int(q[1])
+        return out
+    return _memo(("fol",repo,sha,path,sim),f)
 
 def _count_follow(repo, sha, path):
     """Valor HEREDADO (git log --follow -M90%), sólo para comparar contra el método nuevo."""
-    return len(git(repo,"log","--oneline","--follow","-M90%", sha, "--", path).splitlines())
+    return len(follow_events(repo,sha,path,"90%"))
+
+def excluded_events(repo, sha, path, ident, admitted):
+    """A4: eventos CANDIDATOS que NO se admiten, con su motivo (para explicar cada diferencia):
+       - los que atribuye git log --follow -M90% y no pertenecen al episodio vivo;
+       - las fusiones (merge) que Git muestra para las rutas del linaje."""
+    adm=set(admitted); out={}; root=ident["root_sha"]; anc_root=_ancestors(repo,root)
+    for e in follow_events(repo,sha,path,"90%"):
+        if e["sha"] in adm: continue
+        if len(e["padres"])>1: mot="fusion: su cambio ya se cuenta en los commits de la rama lateral"
+        elif e["sha"] in anc_root:
+            mot=f"anterior al alta del episodio vivo ({root[:10]}): pertenece a una vida previa de la ruta"
+        else: mot="fuera del linaje reconstruido (sólo lo atribuye git log --follow)"
+        out[e["sha"]]={**e,"tipo":"fusion" if len(e["padres"])>1 else
+                       ("vida_previa" if mot.startswith("anterior al alta") else "seguimiento_heredado"),
+                       "ruta_vigente":"(segun git log --follow)","motivo":mot}
+    for p_,start,end in ident["segmentos"]:
+        rng=[end] + ([f"^{start}^"] if _has_parent(repo,start) else [])
+        raw=git(repo,"log","--full-history","--merges","--format=@@%H|%P|%cI|%aI|%an",*rng,"--",p_)
+        for ln in raw.splitlines():
+            if not ln.startswith("@@"): continue
+            h,par,ci,ai,an=ln[2:].split("|",4)
+            if h in adm or h in out: continue
+            out[h]={"sha":h,"padres":par.split(),"committer_iso":iso_norm(ci),"author_iso":iso_norm(ai),"autor":an,
+                    "add":"","del":"","tipo":"fusion","ruta_vigente":p_,
+                    "motivo":"fusion: su cambio ya se cuenta en los commits de la rama lateral"}
+    return sorted(out.values(), key=lambda e:(_inst(e["committer_iso"]),e["sha"]))
+
+
+# ---------- A4: procedencia de cada métrica ----------
+METRICAS=["prior_commits","lines_added","lines_deleted","churn","days_since_last_change","distinct_contributors"]
+EVENT_HDR=["project_id","artifact_id","episode_id","decision_sha","corte","path_at_decision","event_sha",
+           "committer_instant","author_instant","ruta_vigente","padre_usado","tipo_cambio",
+           "lines_added","lines_deleted","autor_id","decision","motivo"]
+
+def evidence_and_provenance(project, corte, sha, path, a):
+    """evidence_status POR CAMPO (observado/ausente/no_aplicable/no_verificable) y provenance_ref."""
+    if a["eligibility_status"]=="elegible" and a["episode_id"].endswith("#ep?"):
+        st={m:"ausente" for m in METRICAS}; st["prior_commits"]="no_verificable"
+        prov="sin alta visible: prior_commits tomado de git log --follow (no verificable)"
+    elif a["eligibility_status"]=="elegible":
+        st={m:"observado" for m in METRICAS}
+        prov=f"E2_EVENTOS.csv#{project}|{a['artifact_id']}|{a['episode_id']}|{sha}"
+    elif a["motivo"] in ("fecha_discordante","incertidumbre"):
+        st={m:"no_verificable" for m in METRICAS}
+        prov=f"E2_EVENTOS.csv#{project}|{a['artifact_id']}|{a['episode_id']}|{sha} (observacion aislada: {a['motivo']})"
+    else:   # no_nacido / eliminado / trasladado: la ruta no está en el árbol del corte
+        st={m:"no_aplicable" for m in METRICAS}
+        prov=f"E2_UNIVERSO_{corte}.csv: ruta ausente del arbol de {sha[:12]} ({a['motivo']}"+ \
+             (f"; {a['change_type']})" if a.get("change_type") else ")")
+    return ";".join(f"{m}={st[m]}" for m in METRICAS), prov
+
+def event_rows(project, corte, sha, path, a):
+    """Filas de E2_EVENTOS.csv: eventos INCLUIDOS en las métricas y candidatos EXCLUIDOS, con motivo."""
+    rows=[]; key=[project,a["artifact_id"],a["episode_id"],sha,corte,path]
+    aislada=a["eligibility_status"]!="elegible"
+    tarde=set(a.get("eventos_discordantes",[]))
+    for e in a.get("eventos",[]):
+        padre=e["padres"][0] if e.get("padres") else "sin padre (commit raiz)"
+        if aislada:
+            dec,mot="excluido","instante de committer posterior al corte" if e["sha"] in tarde \
+                    else f"observacion aislada ({a['motivo']})"
+        else:
+            dec,mot="incluido",{"alta":"alta verdadera: inicio del episodio",
+                                "renombre":"renombre del linaje (similitud >= 90 %): continuidad",
+                                "modificacion":"cambio del archivo dentro del episodio"}.get(e["tipo"],e["tipo"])
+        rows.append(key+[e["sha"],e["committer_iso"],e["author_iso"],e.get("ruta_vigente",""),padre,e["tipo"],
+                         e["add"],e["del"],e["autor"],dec,mot])
+    for e in a.get("eventos_excluidos",[]):
+        padre=("fusion: "+" ".join(x[:12] for x in e["padres"])) if len(e["padres"])>1 else \
+              (e["padres"][0] if e["padres"] else "sin padre (commit raiz)")
+        rows.append(key+[e["sha"],e["committer_iso"],e["author_iso"],e["ruta_vigente"],padre,e["tipo"],
+                         e["add"],e["del"],e["autor"],"excluido",e["motivo"]])
+    return rows
+
+def reconstruct(dataset_rows, event_rows_):
+    """Reconstruye las seis métricas de cada fila elegible SÓLO con sus eventos incluidos.
+       Devuelve lista de discrepancias (vacía = todo cuadra)."""
+    from collections import defaultdict
+    grp=defaultdict(list)
+    for e in event_rows_:
+        if e["decision"]=="incluido":
+            grp[(e["project_id"],e["artifact_id"],e["episode_id"],e["decision_sha"])].append(e)
+    bad=[]
+    for r in dataset_rows:
+        if r["eligibility_status"]!="elegible" or r["episode_id"].endswith("#ep?"): continue
+        k=(r["project_id"],r["artifact_id"],r["episode_id"],r["decision_sha"]); evs=grp.get(k,[])
+        shas={e["event_sha"] for e in evs}
+        if len(shas)!=len(evs): bad.append(f"{r['path_at_decision']}@{r['decision_sha'][:8]}: evento duplicado")
+        if not evs: bad.append(f"{r['path_at_decision']}@{r['decision_sha'][:8]}: sin eventos incluidos"); continue
+        add=sum(int(e["lines_added"]) for e in evs); dele=sum(int(e["lines_deleted"]) for e in evs)
+        last=max(evs,key=lambda e:_inst(e["committer_instant"]))
+        dias=(_inst(r["decision_time"]).astimezone(_tz.utc).date()
+              -_inst(last["committer_instant"]).astimezone(_tz.utc).date()).days
+        calc={"prior_commits":len(shas),"lines_added":add,"lines_deleted":dele,"churn":add+dele,
+              "days_since_last_change":dias,"distinct_contributors":len({e["autor_id"] for e in evs})}
+        for m,v in calc.items():
+            if str(v)!=str(r[m]): bad.append(f"{r['path_at_decision']}@{r['decision_sha'][:8]} {m}: dataset={r[m]} eventos={v}")
+        if int(r["churn"])!=int(r["lines_added"])+int(r["lines_deleted"]):
+            bad.append(f"{r['path_at_decision']}@{r['decision_sha'][:8]}: churn != added+deleted")
+    return bad
+
+def verify_run_dir(run_dir):
+    """Verificación SIN Git de una carpeta de resultados: reconstrucción de métricas desde
+       E2_EVENTOS.csv y cruce dataset <-> registro de identidad (ambos sentidos, sin duplicados)."""
+    import csv as _csv
+    rd=lambda f: list(_csv.DictReader(open(os.path.join(run_dir,f),encoding="utf-8")))
+    ds=rd("E2_DATASET_CONTRATO.csv"); ev=rd("E2_EVENTOS.csv"); reg=rd("E2_REGISTRO_IDENTIDAD.csv")
+    bad=reconstruct(ds,ev)
+    kd=[(r["project_id"],r["artifact_id"],r["episode_id"],r["decision_sha"]) for r in ds if r["eligibility_status"]=="elegible"]
+    kr=[(r["project_id"],r["artifact_id"],r["episode_id"],r["decision_sha"]) for r in reg]
+    if len(set(kd))!=len(kd): bad.append("claves duplicadas en el dataset")
+    if len(set(kr))!=len(kr): bad.append("claves duplicadas en el registro de identidad")
+    if set(kd)-set(kr): bad.append(f"en dataset y no en registro: {sorted(set(kd)-set(kr))[:3]}")
+    if set(kr)-set(kd): bad.append(f"en registro y no en dataset: {sorted(set(kr)-set(kd))[:3]}")
+    return bad
+
+def verificar(run_dir):
+    bad=verify_run_dir(run_dir)
+    import csv as _csv
+    n=sum(1 for r in _csv.DictReader(open(os.path.join(run_dir,"E2_DATASET_CONTRATO.csv"),encoding="utf-8"))
+          if r["eligibility_status"]=="elegible")
+    if bad:
+        print("VERIFICACION: FALLA"); [print("  -",b) for b in bad]; return 1
+    print(f"VERIFICACION: OK - {n} filas elegibles reconstruidas desde E2_EVENTOS.csv (6 metricas) y "
+          f"claves dataset = registro de identidad, sin duplicados.")
+    return 0
 
 # ---------- A1: ejecución con staging -> promote ----------
 def sha256_full(path):
@@ -351,16 +494,19 @@ def run(repo, cortes_json, focus_sel, outdir):
         hdr=["project_id","artifact_id","episode_id","path_at_decision","decision_sha","decision_time",
              "eligibility_status","motivo","identity_status","change_type",
              "prior_commits","lines_added","lines_deleted","churn","days_since_last_change",
-             "distinct_contributors","prior_commits_follow_heredado"]
-        detail=[]; difs=[]
+             "distinct_contributors","prior_commits_follow_heredado","evidence_status","provenance_ref"]
+        detail=[]; difs=[]; ev_rows=[]
         for name,sha in resolved.items():
             cut_iso=_cut_instant(repo,sha)
             for p in focus:
                 a=analyze(repo, sha, p)
+                es,prov=evidence_and_provenance(project,name,sha,p,a)
                 detail.append([project,a["artifact_id"],a["episode_id"],p,sha,cut_iso,
                                a["eligibility_status"],a["motivo"],a["identity_status"],a["change_type"],
                                a["prior_commits"],a["lines_added"],a["lines_deleted"],a["churn"],
-                               a["days_since_last_change"],a["distinct_contributors"],a["prior_commits_follow"]])
+                               a["days_since_last_change"],a["distinct_contributors"],a["prior_commits_follow"],
+                               es,prov])
+                ev_rows.extend(event_rows(project,name,sha,p,a))
                 if a["eligibility_status"]=="elegible" and a["prior_commits"]!=a["prior_commits_follow"]:
                     difs.append([name,sha,p,a["identity_status"],a["prior_commits"],a["prior_commits_follow"],
                                  int(a["prior_commits_follow"])-int(a["prior_commits"])])
@@ -373,9 +519,14 @@ def run(repo, cortes_json, focus_sel, outdir):
         write_csv(os.path.join(staging,"E2_REGISTRO_IDENTIDAD.csv"),
                   ["project_id","artifact_id","episode_id","decision_sha","path_at_decision","identity_status"],
                   [[r[0],r[1],r[2],r[4],r[3],r[8]] for r in detail if r[6]=="elegible"])
+        write_csv(os.path.join(staging,"E2_EVENTOS.csv"), EVENT_HDR, ev_rows)
         # invariante: fila elegible nunca con prior_commits<1
         bad=[r for r in detail if r[6]=="elegible" and (r[10]=="" or int(r[10])<1)]
         if bad: die(f"invariante: filas elegibles con prior_commits<1: {[(r[0],r[3]) for r in bad]}",3)
+        # A4: antes de publicar, reconstruir las seis métricas SÓLO desde E2_EVENTOS.csv y cruzar
+        # en ambos sentidos el dataset con el registro de identidad. Cualquier discrepancia bloquea.
+        problemas=verify_run_dir(staging)
+        if problemas: die("verificación A4 fallida (no se publica): "+" | ".join(problemas[:5]),3)
         for f in sorted(os.listdir(staging)):
             manifest["salidas"][f]=sha256_full(os.path.join(staging,f))
         json.dump(manifest, open(os.path.join(staging,"RUN_MANIFEST.json"),"w",encoding="utf-8"),
@@ -669,6 +820,127 @@ def evidencia_cortes(repo, cfg_path, focus_sel, run_dir, outdir):
     print(f"evidencia A3 -> {outdir} (cortes={len(rows)}, exclusiones={len(exc)}, F020={len(f)} filas)")
     return 0
 
+
+# ---------- A4: evidencia de procedencia (anexo Sprint 3A, sección 5) ----------
+def evidencia_metricas(repo, cfg_path, focus_sel, run_dir, sprint2_dir, outdir):
+    import csv as _csv
+    from collections import defaultdict
+    os.makedirs(os.path.join(outdir,"a4"), exist_ok=True)
+    cfg=json.load(open(cfg_path,encoding="utf-8")); cortes=cfg["cortes"]
+    focus=[l.strip() for l in open(focus_sel,encoding="utf-8") if l.strip()]
+    rd=lambda f: list(_csv.DictReader(open(f,encoding="utf-8")))
+    ds=rd(os.path.join(run_dir,"E2_DATASET_CONTRATO.csv")); ev=rd(os.path.join(run_dir,"E2_EVENTOS.csv"))
+    D={(r["decision_sha"],r["path_at_decision"]):r for r in ds}
+    E=defaultdict(list)
+    for e in ev: E[(e["decision_sha"],e["path_at_decision"])].append(e)
+    sha_of={k:v["sha"] for k,v in cortes.items()}
+    s2=lambda f: os.path.join(sprint2_dir,f)
+    aid={r["path"]:r["artifact_id"] for r in rd(s2("D3_ADJUDICACION_LINAJE_30.csv"))}
+    # 1) comparación de métricas contra el Sprint 2 corregido
+    previos={"T3":("D3_FOLD_TRAIN_CORREGIDO.csv",["prior_commits","churn","days_since_last_change","distinct_contributors"]),
+             "T4":("D3_FOLD_TEST_CORREGIDO.csv",["prior_commits","churn","days_since_last_change","distinct_contributors"]),
+             "T5":("D3_EVOLUTION_DATASET_CORREGIDO_commons-lang.csv",METRICAS)}
+    comp=[]
+    for corte,(fname,mets) in previos.items():
+        prev={r["path"]:r for r in rd(s2(fname))}; sha=sha_of[corte]
+        for p in focus:
+            r=D[(sha,p)]; pv=prev.get(p)
+            excl=[e for e in E[(sha,p)] if e["decision"]=="excluido" and e["motivo"].startswith("anterior al alta")]
+            for m in mets:
+                nuevo=r[m]
+                if pv is None:
+                    comp.append([corte,aid.get(p,""),p,m,"",nuevo,"",f"sin valor previo: la ruta no está en {fname} "
+                                 f"(en este corte: {r['eligibility_status']}{', '+r['motivo'] if r['motivo'] else ''})",r["provenance_ref"]]); continue
+                if nuevo=="" :
+                    comp.append([corte,aid.get(p,""),p,m,pv[m],"","",f"sin valor nuevo ({r['motivo']})",r["provenance_ref"]]); continue
+                dif=int(nuevo)-int(pv[m])
+                if dif==0: expl="sin cambio"
+                else:
+                    if m=="prior_commits": esperado=-len(excl)
+                    elif m=="lines_added": esperado=-sum(int(e["lines_added"]) for e in excl)
+                    elif m=="lines_deleted": esperado=-sum(int(e["lines_deleted"]) for e in excl)
+                    elif m=="churn": esperado=-sum(int(e["lines_added"])+int(e["lines_deleted"]) for e in excl)
+                    else: esperado=None
+                    lista=", ".join(f"{e['event_sha'][:10]} ({e['committer_instant'][:10]}, +{e['lines_added']}/-{e['lines_deleted']})" for e in excl)
+                    expl=(f"se excluyen {len(excl)} eventos de la vida previa de la ruta: {lista}; "
+                          f"el episodio vivo empieza en su re-alta (separacion por episodios)") if esperado==dif else \
+                         "DIFERENCIA NO EXPLICADA: revisar"
+                comp.append([corte,aid.get(p,""),p,m,pv[m],nuevo,dif,expl,r["provenance_ref"]])
+    write_csv(os.path.join(outdir,"a4","comparacion_metricas.csv"),
+              ["corte","artifact_id_sprint2","ruta","metrica","valor_previo","valor_nuevo","diferencia","explicacion","evidencia"],comp)
+    # 2) linajes: git log --follow -M50% vs -M90% en T5 (umbral de similitud)
+    T5=sha_of["T5"]; adj={r["path"]:r for r in rd(s2("D3_ADJUDICACION_LINAJE_30.csv"))}; lin=[]
+    for p in focus:
+        s50={e["sha"] for e in follow_events(repo,T5,p,"50%")}; s90={e["sha"] for e in follow_events(repo,T5,p,"90%")}
+        raw=git(repo,"log","--follow","-M50%","--name-status","--format=@@%H|%cs",T5,"--",p); cur=None; trans=[]
+        for ln in raw.splitlines():
+            if ln.startswith("@@"): cur=ln[2:].split("|")
+            elif ln[:1] in ("R","C") and cur:      # renombre (R) o COPIA (C) que --follow toma como continuidad
+                q=ln.split("\t"); sim=int(q[0][1:] or 0)
+                if sim<90:
+                    tipo="copia" if ln[0]=="C" else "renombre"
+                    trans.append(f"{cur[0][:10]} {cur[1]} {q[0]} ({tipo} al {sim} %, bajo el umbral de 90 %) {q[1]} -> {q[2]}")
+        a=adj.get(p,{}); r=D[(T5,p)]
+        lin.append([aid.get(p,""),p,len(s50),len(s90),len(s50&s90),len(s50-s90),len(s90-s50),
+                    ";".join(sorted(x[:10] for x in s50-s90)),";".join(sorted(x[:10] for x in s90-s50)),
+                    trans[0] if trans else "",a.get("commits_follow50",""),a.get("commits_follow90_corr",""),
+                    "SI" if (str(len(s50)),str(len(s90)))==(a.get("commits_follow50"),a.get("commits_follow90_corr")) else "NO",
+                    r["prior_commits"],r["identity_status"]])
+    write_csv(os.path.join(outdir,"linajes.csv"),
+              ["artifact_id_sprint2","ruta","commits_follow_M50","commits_follow_M90","compartidos","solo_M50","solo_M90",
+               "shas_solo_M50","shas_solo_M90","transicion_donde_cambia_el_seguimiento_M50",
+               "sprint2_follow50","sprint2_follow90_corr","coincide_con_sprint2","prior_commits_episodio_vivo","identity_status"],lin)
+    # 3) F003 ClassUtils: eventos de identidad del Sprint 2 contrastados con Git y con el episodio vivo
+    pc=[p for p in focus if p.endswith("/ClassUtils.java")]; f3=[]
+    if pc:
+        pc=pc[0]; evT5={e["event_sha"][:9]:e for e in E[(T5,pc)]}
+        for r in rd(s2("D3_ARTIFACT_IDENTITY_CORREGIDO.csv")):
+            if r["artifact_id"]!="F003": continue
+            full=git(repo,"rev-parse",r["commit"]+"^{commit}").strip()
+            ns=git(repo,"show","--name-status","-M90%","--format=",full)
+            st=[l for l in ns.splitlines() if l.split("\t")[-1]==r["path"]]
+            e=evT5.get(r["commit"][:9],{})
+            f3.append([r["commit"],full,r["timestamp"],r["path"],r["change_type"],st[0].split("\t")[0] if st else "NO ENCONTRADO",
+                       e.get("decision",""),e.get("tipo_cambio",""),e.get("lines_added",""),e.get("lines_deleted",""),
+                       e.get("motivo","")])
+        write_csv(os.path.join(outdir,"a4","F003_ClassUtils.csv"),
+                  ["commit_sprint2","sha_completo","fecha","ruta","tipo_sprint2","estado_en_git_M90",
+                   "decision_en_T5","tipo_en_T5","lines_added","lines_deleted","motivo"],f3)
+    # 4) colaboradores: regla vigente = nombre de autor; efecto de usar el correo (sin publicar correos)
+    al=[]
+    for corte,sha in sha_of.items():
+        for p in focus:
+            r=D[(sha,p)]
+            if r["eligibility_status"]!="elegible": continue
+            shas=[e["event_sha"] for e in E[(sha,p)] if e["decision"]=="incluido"]
+            out=git(repo,"show","-s","--format=%an|%ae",*shas) if shas else ""
+            pares={tuple(l.split("|",1)) for l in out.splitlines() if "|" in l}
+            por_nombre=defaultdict(set); por_correo=defaultdict(set)
+            for n,c in pares: por_nombre[n].add(c.lower()); por_correo[c.lower()].add(n)
+            n_nom=len(por_nombre); n_cor=len(por_correo)
+            if n_nom!=n_cor:
+                varios=[f"{n} ({len(c)} correos)" for n,c in sorted(por_nombre.items()) if len(c)>1]
+                comp_=[" / ".join(sorted(n)) for c,n in sorted(por_correo.items()) if len(n)>1]
+                al.append([corte,p,r["distinct_contributors"],n_nom,n_cor,"; ".join(varios),"; ".join(comp_)])
+    write_csv(os.path.join(outdir,"a4","colaboradores_alias.csv"),
+              ["corte","ruta","distinct_contributors_publicado","por_nombre","por_correo",
+               "nombres_con_varios_correos","nombres_distintos_con_el_mismo_correo"],al)
+    # 5) ejemplo controlado: dos conjuntos del MISMO tamaño y elementos diferentes
+    fx=os.path.join(tempfile.mkdtemp(prefix="fix_"),"repo"); build_fixture_py(fx)
+    t1=resolve_cut(fx,"cut-T1"); t2=resolve_cut(fx,"cut-T2")
+    b=analyze(fx,t1,"Beta.java"); d=analyze(fx,t2,"Delta.java")
+    sb,sd=set(b["commit_shas"]),set(d["commit_shas"])
+    write_csv(os.path.join(outdir,"a4","ejemplo_mismo_tamano.csv"),
+              ["observacion","prior_commits","shas","compartidos","conclusion"],
+              [["Beta.java@cut-T1",b["prior_commits"],";".join(sorted(sb)),len(sb&sd),""],
+               ["Delta.java@cut-T2",d["prior_commits"],";".join(sorted(sd)),len(sb&sd),
+                "mismo conteo y ningun SHA compartido: comparar conteos no basta; se comparan conjuntos de SHA"]])
+    noexp=[c for c in comp if c[7].startswith("DIFERENCIA NO EXPLICADA")]
+    print(f"evidencia A4 -> {outdir}: comparacion={len(comp)} filas ({sum(1 for c in comp if c[6] not in ('',0))} con diferencia, "
+          f"{len(noexp)} sin explicar); linajes={len(lin)} (difieren M50/M90: {sum(1 for l in lin if l[5] or l[6])}); "
+          f"F003={len(f3)} eventos; alias={len(al)} observaciones")
+    return 1 if noexp else 0
+
 # ---------- AUTOPRUEBA (positivas + negativas) sobre el fixture ----------
 def selftest(fixdir=None):
     fixdir = fixdir or os.path.join(tempfile.mkdtemp(prefix="fix_"),"repo")
@@ -796,6 +1068,39 @@ def selftest(fixdir=None):
                                   "lines_deleted","churn","days_since_last_change","distinct_contributors","commit_shas")}
     chk("A3 HEAD separado con SHA exacto = mismo calculo que el tag",
         all(_k(analyze(det,T3,p))==_k(analyze(R,resolve_cut(R,"cut-T3"),p)) for p in ("Gamma.java","Beta.java","Delta.java")))
+    # A4 procedencia: cada métrica se reconstruye desde E2_EVENTOS.csv; una alteración se detecta
+    cfg3=_wr("t123.json", json.dumps({"project_id":"fixture","cortes":{"T1":{"sha":T1},"T2":{"sha":T2},"T3":{"sha":T3}}}))
+    o4=os.path.join(a1,"a4"); rc(["run",R,cfg3,_wr("abgd.txt","Alpha.java\nBeta.java\nGamma.java\nDelta.java\n"),o4])
+    r4=os.path.join(o4,"run")
+    chk("A4 verificar: metricas reconstruidas desde eventos y claves cruzadas", rc(["verificar",r4])==0)
+    import csv as _csv
+    ds4=list(_csv.DictReader(open(os.path.join(r4,"E2_DATASET_CONTRATO.csv"),encoding="utf-8")))
+    b3=[r for r in ds4 if r["path_at_decision"]=="Beta.java" and r["decision_sha"]==T3][0]
+    d1=[r for r in ds4 if r["path_at_decision"]=="Delta.java" and r["decision_sha"]==T1][0]
+    chk("A4 evidence_status: observado si hay eventos; no_aplicable si la ruta no esta en el arbol",
+        set(v.split("=")[1] for v in b3["evidence_status"].split(";"))=={"observado"}
+        and set(v.split("=")[1] for v in d1["evidence_status"].split(";"))=={"no_aplicable"})
+    chk("A4 provenance_ref localiza los eventos de la fila",
+        b3["provenance_ref"]==f"E2_EVENTOS.csv#fixture|Beta.java|Beta.java#ep2|{T3}" and d1["provenance_ref"].startswith("E2_UNIVERSO_T1.csv"))
+    ev4=list(_csv.DictReader(open(os.path.join(r4,"E2_EVENTOS.csv"),encoding="utf-8")))
+    _inc=[e for e in ev4 if e["decision_sha"]==T3 and e["path_at_decision"]=="Beta.java" and e["decision"]=="incluido"]
+    _exc=[e for e in ev4 if e["decision_sha"]==T3 and e["path_at_decision"]=="Beta.java" and e["decision"]=="excluido"]
+    chk("A4 eventos: Beta@T3 incluye solo su re-alta; la vida previa queda excluida con motivo",
+        [e["event_sha"] for e in _inc]==[T3] and _inc[0]["tipo_cambio"]=="alta"
+        and len(_exc)>=1 and all(e["motivo"].startswith("anterior al alta del episodio vivo") for e in _exc))
+    def _tamper(fname, fn):
+        t=os.path.join(a1,"tamper_"+fname); shutil.rmtree(t, ignore_errors=True); shutil.copytree(r4,t)
+        rows=open(os.path.join(t,fname),encoding="utf-8").read().splitlines(); rows=fn(rows)
+        with open(os.path.join(t,fname),"w",encoding="utf-8",newline="\n") as f: f.write("\n".join(rows)+"\n")
+        return rc(["verificar",t])
+    def _sube_lineas(rows):
+        h=rows[0].split(","); i=h.index("lines_added"); j=h.index("decision")
+        for n,l in enumerate(rows[1:],1):
+            c=l.split(",")
+            if c[j]=="incluido": c[i]=str(int(c[i])+1); rows[n]=",".join(c); break
+        return rows
+    chk("A4 verificar detecta un evento alterado (+1 linea)", _tamper("E2_EVENTOS.csv",_sube_lineas)!=0)
+    chk("A4 verificar detecta una fila borrada del registro de identidad", _tamper("E2_REGISTRO_IDENTIDAD.csv",lambda r:r[:-1])!=0)
     # A5 reproducibilidad / robustez
     r1=analyze(R,T3,"Gamma.java"); r2=analyze(R,T3,"Gamma.java")
     chk("dos corridas identicas (determinismo)", r1==r2)
@@ -828,6 +1133,10 @@ if __name__=="__main__":
     if cmd=="identity":
         repo=a[1]; ensure_repo(repo); sha=resolve_cut(repo,a[2],opt("--sha"))
         print(json.dumps(analyze(repo,sha,a[3]), ensure_ascii=False, indent=2)); sys.exit(0)
+    if cmd=="metricas":   # repo cortes.json seleccion run_dir carpeta_sprint2 salida
+        sys.exit(evidencia_metricas(a[1],a[2],a[3],a[4],a[5],a[6]))
+    if cmd=="verificar":
+        sys.exit(verificar(a[1]))                       # carpeta run/ (no requiere Git)
     if cmd=="cortes":
         sys.exit(evidencia_cortes(a[1],a[2],a[3],a[4],a[5]))   # repo cortes.json seleccion run_dir salida
     if cmd=="casos":

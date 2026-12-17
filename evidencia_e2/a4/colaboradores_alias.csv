@@ -1,0 +1,50 @@
+corte,ruta,distinct_contributors_publicado,por_nombre,por_correo,nombres_con_varios_correos,nombres_distintos_con_el_mismo_correo
+T3,src/main/java/org/apache/commons/lang3/StringUtils.java,89,89,91,Benedikt Ritter (2 correos); Gary D. Gregory (2 correos); Gary Gregory (4 correos); Isira Seneviratne (2 correos); Loic Guibert (2 correos); Rob Tompkins (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory; Pascal Schumacher / pascalschumacher; Sebastian Bazley / Sebb; Martin / martin-tarjanyi
+T3,src/main/java/org/apache/commons/lang3/ArrayUtils.java,42,42,43,Benedikt Ritter (2 correos); Gary D. Gregory (2 correos); Gary Gregory (3 correos); Henri Yandell (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory; Sebastian Bazley / Sebb
+T3,src/main/java/org/apache/commons/lang3/ClassUtils.java,25,25,26,Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/math/NumberUtils.java,35,35,36,Arthur Chan (2 correos); Gary D. Gregory (2 correos); Gary Gregory (2 correos); Rob Tompkins (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory
+T3,src/main/java/org/apache/commons/lang3/time/FastDateParser.java,21,21,22,Chas Honton (2 correos); Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory
+T3,src/main/java/org/apache/commons/lang3/time/FastDatePrinter.java,17,17,16,Gary D. Gregory (2 correos); Gary Gregory (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory; Sebastian Bazley / Sebb
+T3,src/main/java/org/apache/commons/lang3/Streams.java,7,7,6,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/tuple/MutableTriple.java,5,5,6,Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/function/IntToCharFunction.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/function/FailableShortSupplier.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/concurrent/UncheckedFutureImpl.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/function/Predicates.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/concurrent/UncheckedFuture.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/DoubleRange.java,3,3,2,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/concurrent/AbstractFutureProxy.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T3,src/main/java/org/apache/commons/lang3/util/IterableStringTokenizer.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/StringUtils.java,92,92,94,Benedikt Ritter (2 correos); Gary D. Gregory (2 correos); Gary Gregory (4 correos); Isira Seneviratne (2 correos); Loic Guibert (2 correos); Rob Tompkins (2 correos); ggregory (2 correos),Gary D. Gregory / Gary Gregory / ggregory; Gary D. Gregory / Gary Gregory / ggregory; Pascal Schumacher / pascalschumacher; Sebastian Bazley / Sebb; Martin / martin-tarjanyi
+T4,src/main/java/org/apache/commons/lang3/ArrayUtils.java,42,42,43,Benedikt Ritter (2 correos); Gary D. Gregory (2 correos); Gary Gregory (3 correos); Henri Yandell (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory; Sebastian Bazley / Sebb
+T4,src/main/java/org/apache/commons/lang3/ClassUtils.java,27,27,28,Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/math/NumberUtils.java,35,35,36,Arthur Chan (2 correos); Gary D. Gregory (2 correos); Gary Gregory (2 correos); Rob Tompkins (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory
+T4,src/main/java/org/apache/commons/lang3/time/FastDateParser.java,21,21,22,Chas Honton (2 correos); Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory
+T4,src/main/java/org/apache/commons/lang3/time/FastDatePrinter.java,17,17,16,Gary D. Gregory (2 correos); Gary Gregory (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory; Sebastian Bazley / Sebb
+T4,src/main/java/org/apache/commons/lang3/Streams.java,7,7,6,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/tuple/MutableTriple.java,5,5,6,Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/function/IntToCharFunction.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/function/FailableShortSupplier.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/concurrent/UncheckedFutureImpl.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/function/Predicates.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/concurrent/UncheckedFuture.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/DoubleRange.java,3,3,2,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/concurrent/AbstractFutureProxy.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T4,src/main/java/org/apache/commons/lang3/util/IterableStringTokenizer.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/StringUtils.java,93,93,95,Benedikt Ritter (2 correos); Gary D. Gregory (2 correos); Gary Gregory (4 correos); Isira Seneviratne (2 correos); Loic Guibert (2 correos); Rob Tompkins (2 correos); ggregory (2 correos),Gary D. Gregory / Gary Gregory / ggregory; Gary D. Gregory / Gary Gregory / ggregory; Pascal Schumacher / pascalschumacher; Sebastian Bazley / Sebb; Martin / martin-tarjanyi
+T5,src/main/java/org/apache/commons/lang3/ArrayUtils.java,42,42,43,Benedikt Ritter (2 correos); Gary D. Gregory (2 correos); Gary Gregory (3 correos); Henri Yandell (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory; Sebastian Bazley / Sebb
+T5,src/main/java/org/apache/commons/lang3/ClassUtils.java,27,27,28,Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/math/NumberUtils.java,35,35,36,Arthur Chan (2 correos); Gary D. Gregory (2 correos); Gary Gregory (2 correos); Rob Tompkins (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory
+T5,src/main/java/org/apache/commons/lang3/time/FastDateParser.java,21,21,23,Chas Honton (2 correos); Gary D. Gregory (2 correos); Gary Gregory (4 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory / ggregory
+T5,src/main/java/org/apache/commons/lang3/time/FastDatePrinter.java,17,17,16,Gary D. Gregory (2 correos); Gary Gregory (2 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory; Sebastian Bazley / Sebb
+T5,src/main/java/org/apache/commons/lang3/time/TimeZones.java,3,3,4,Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/Streams.java,7,7,6,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/tuple/MutableTriple.java,5,5,6,Gary D. Gregory (2 correos); Gary Gregory (3 correos),Gary D. Gregory / Gary Gregory; Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/function/IntToCharFunction.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/function/FailableShortSupplier.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/concurrent/UncheckedFutureImpl.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/function/Predicates.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/concurrent/UncheckedFuture.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/DoubleRange.java,3,3,2,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/concurrent/AbstractFutureProxy.java,2,2,1,,Gary D. Gregory / Gary Gregory
+T5,src/main/java/org/apache/commons/lang3/util/IterableStringTokenizer.java,2,2,1,,Gary D. Gregory / Gary Gregory

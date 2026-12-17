@@ -1,0 +1,6 @@
+commit_sprint2,sha_completo,fecha,ruta,tipo_sprint2,estado_en_git_M90,decision_en_T5,tipo_en_T5,lines_added,lines_deleted,motivo
+f7c60dc9f,f7c60dc9f667bbd971d4834b094deafa01078280,2002-08-14,src/java/org/apache/commons/lang/ClassUtils.java,added,A,excluido,vida_previa,221,0,anterior al alta del episodio vivo (870097e4b1): pertenece a una vida previa de la ruta
+318994915,3189949155c9731bd813e85e74a40af6a6829976,2002-09-06,src/java/org/apache/commons/lang/ClassUtils.java,deleted,D,excluido,vida_previa,0,221,anterior al alta del episodio vivo (870097e4b1): pertenece a una vida previa de la ruta
+870097e4b,870097e4b15839c7ba718423b49b4241d911b31a,2002-10-24,src/java/org/apache/commons/lang/ClassUtils.java,added,A,incluido,alta,489,0,alta verdadera: inicio del episodio
+debc02c6d,debc02c6d9b94c717b4182ae4dd7a97d47293a52,2009-12-10,src/java/org/apache/commons/lang3/ClassUtils.java,renamed,R100,incluido,renombre,0,0,renombre del linaje (similitud >= 90 %): continuidad
+fc5c081e2,fc5c081e22a61bb5a6810af302be3f22f7966df4,2010-01-03,src/main/java/org/apache/commons/lang3/ClassUtils.java,renamed,R100,incluido,renombre,0,0,renombre del linaje (similitud >= 90 %): continuidad

@@ -1,26 +1,43 @@
 {
-  "repo": "/home/claude/commons-lang",
+  "project_id": "commons-lang",
+  "repo": "/home/claude/repos/commons-lang",
   "cortes": {
     "T3": {
+      "tag": "rel/commons-lang-3.18.0",
       "sha": "5b59487808d0b86a94ad7a1ebd4c200e09b7be09",
-      "universo_java": 513
+      "decision_time": "2025-07-06T17:31:40+00:00",
+      "universo_java": 513,
+      "produccion": 254,
+      "pruebas": 259,
+      "otros": 0
     },
     "T4": {
+      "tag": "rel/commons-lang-3.19.0",
       "sha": "3d1eb7718a79d18cc2ab57e7ab3b894426ec7c2f",
-      "universo_java": 526
+      "decision_time": "2025-09-19T22:17:27+00:00",
+      "universo_java": 526,
+      "produccion": 259,
+      "pruebas": 267,
+      "otros": 0
     },
     "T5": {
+      "tag": "rel/commons-lang-3.20.0",
       "sha": "598dfc163b8b410fb3bb8794521206ec8dcec82a",
-      "universo_java": 527
+      "decision_time": "2025-11-12T19:55:59+00:00",
+      "universo_java": 527,
+      "produccion": 259,
+      "pruebas": 268,
+      "otros": 0
     }
   },
   "salidas": {
-    "E2_DATASET_CONTRATO.csv": "bd18a50de3fe98c6d9bf2ddf804c3a6707bf0f84be00f13ffbb1616d4ab70b7d",
-    "E2_DIFERENCIAS_vs_HEREDADO.csv": "98491973065d810daeb12bbc6a2c0287fb966d74da165c80892516788225842e",
-    "E2_REGISTRO_IDENTIDAD.csv": "93e954f4a5f63e1735d1ebf83d0ee7c4b7c6f6b513b1ce25a8b0215c78ab0343",
-    "E2_UNIVERSO_T3.csv": "b7bb0684d492b978c1978d74799527fdab9f5dcd9d2d57797293a65f86cea817",
-    "E2_UNIVERSO_T4.csv": "730a9a699d2e822db982d1a65f925df4a3dc91df3fe323b4e4d2d77988437bac",
-    "E2_UNIVERSO_T5.csv": "de1dfc12769a0b994b91bd82e7d57d9beab220d7d268f2b074ad49e86ee053bd"
+    "E2_DATASET_CONTRATO.csv": "cbd30c820df3e83866fac1ff01d401a7374eb3211f1b96573ace3b831c5a0832",
+    "E2_DIFERENCIAS_vs_HEREDADO.csv": "0b3b6e22c47307753d488d353f40fe730a84ba0c3fd0cf0e68dba17876709f2d",
+    "E2_EVENTOS.csv": "cea25b2446b30afe82304b293d50bc0052f73acec690505419eb1d79924ff08d",
+    "E2_REGISTRO_IDENTIDAD.csv": "0167c5c5c1c6b11cf616607b5c6fe734b77a3a310c7b95fc96077f166a394bc2",
+    "E2_UNIVERSO_T3.csv": "f0947a3cba04f4b49cd6ceef8ddeff6d974f19d551edefba91711602075432a1",
+    "E2_UNIVERSO_T4.csv": "cb2a576b85ae3de7d43c675c99bb5e68101e4a823501b682585b8b26b40272cc",
+    "E2_UNIVERSO_T5.csv": "47d4acf4d7336a47f60335c562bb4da32026d9399019590b81dc331074f52e4e"
   },
   "regla_identidad": "episodios por alta/baja/renombre; reintroduccion no hereda historia; prior_commits del episodio vivo",
   "nota_cohorte": "la seleccion de enfoque es de desarrollo/regresion (no muestra confirmatoria); el universo elegible se deriva del arbol de cada corte"

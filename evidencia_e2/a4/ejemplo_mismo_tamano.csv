@@ -1,0 +1,3 @@
+observacion,prior_commits,shas,compartidos,conclusion
+Beta.java@cut-T1,1,334b99815a5def8d1f759454315e3de066985ba6,0,
+Delta.java@cut-T2,1,e212c13ee6abb945078df9be2f02ce4b148613f6,0,mismo conteo y ningun SHA compartido: comparar conteos no basta; se comparan conjuntos de SHA
