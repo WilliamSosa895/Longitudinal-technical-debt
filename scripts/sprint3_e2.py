@@ -38,11 +38,18 @@ de Git · 3 invariante (no se publica) · 4 autoprueba con fallos.
 """
 import subprocess, sys, os, json, hashlib, tempfile, shutil
 
+# Git escribe nombres y rutas en UTF-8. Se lee SIEMPRE como UTF-8 (no con la codificación
+# regional del sistema, que en Windows es cp1252): así los datos son iguales en cualquier equipo.
+# La consola no debe abortar por un carácter que no pueda mostrar.
+for _s in (sys.stdout, sys.stderr):
+    try: _s.reconfigure(errors="replace")
+    except Exception: pass
+
 def die(msg, code=2):
     sys.stderr.write(f"ERROR[{code}]: {msg}\n"); sys.exit(code)
 
 def git_raw(repo, *args):
-    return subprocess.run(["git","-C",repo,*args], capture_output=True, text=True)
+    return subprocess.run(["git","-C",repo,*args], capture_output=True, encoding="utf-8", errors="replace")
 
 def git(repo, *args):
     r = git_raw(repo, *args)
@@ -609,7 +616,7 @@ def build_fixture_py(dest):
         env=dict(os.environ)
         if date:
             env["GIT_AUTHOR_DATE"]=env["GIT_COMMITTER_DATE"]=f"{date}T12:00:00-06:00"
-        r=subprocess.run(["git","-C",dest,*args],capture_output=True,text=True,env=env)
+        r=subprocess.run(["git","-C",dest,*args],capture_output=True,encoding="utf-8",errors="replace",env=env)
         if r.returncode!=0: die(f"fixture: git {' '.join(args)} -> {r.stderr.strip()[:160]}",4)
     def w(name, text):
         with open(os.path.join(dest,name),"w",newline="\n") as f: f.write(text)
@@ -632,7 +639,7 @@ def _mkrepo(dest):
     def g(*args, date=None):
         env=dict(os.environ)
         if date: env["GIT_AUTHOR_DATE"]=env["GIT_COMMITTER_DATE"]=f"{date}T12:00:00-06:00"
-        r=subprocess.run(["git","-C",dest,*args],capture_output=True,text=True,env=env)
+        r=subprocess.run(["git","-C",dest,*args],capture_output=True,encoding="utf-8",errors="replace",env=env)
         if r.returncode!=0: die(f"historia: git {' '.join(args)} -> {r.stderr.strip()[:160]}",4)
         return r.stdout.strip()
     def w(name,text):
@@ -643,7 +650,7 @@ def _mkrepo(dest):
         g("add","-A")
         env=dict(os.environ); env["GIT_COMMITTER_DATE"]=f"{date}T{hora}{zona}"
         env["GIT_AUTHOR_DATE"]=f"{adate or date}T{hora}{zona}"
-        r=subprocess.run(["git","-C",dest,"commit","-q","-m",msg],capture_output=True,text=True,env=env)
+        r=subprocess.run(["git","-C",dest,"commit","-q","-m",msg],capture_output=True,encoding="utf-8",errors="replace",env=env)
         if r.returncode!=0: die(f"historia: commit -> {r.stderr.strip()[:160]}",4)
         return g("rev-parse","HEAD")
     g("init","-q"); g("config","user.name","Fixture Bot"); g("config","user.email","fixture@example.com")
@@ -1294,6 +1301,16 @@ def selftest(fixdir=None, registro=None):
     _neg_tamper("A4 verificar detecta un evento alterado (+1 linea)","E2_EVENTOS.csv",_sube_lineas,"lines_added: dataset=")
     _neg_tamper("A4 verificar detecta una fila borrada del registro de identidad","E2_REGISTRO_IDENTIDAD.csv",
                 lambda r:r[:-1],"en dataset y no en registro")
+    # A5 autor con nombre fuera de cp1252 (p. ej. 'Đ' = bytes C4 90): se lee igual en Windows y Linux
+    du=os.path.join(tempfile.mkdtemp(prefix="utf8_"),"repo"); _g,_w,_rm,_c=_mkrepo(du)
+    _g("config","user.name","\u0110or\u0111e \u5f90\u68a6\u65d7"); _w("A.java","class A {}\n"); u_=_c("alta de A","2021-12-01")
+    au=analyze(du,u_,"A.java")
+    chk("A5 autor con nombre no ASCII (UTF-8, fuera de cp1252) se lee igual en cualquier sistema",
+        au["eligibility_status"]=="elegible" and au["distinct_contributors"]==1
+        and au["eventos"][0]["autor"]=="\u0110or\u0111e \u5f90\u68a6\u65d7",
+        esp="autor leido como 'Đorđe 徐梦旗'; 1 colaborador; sin error de decodificacion",
+        obs=f"autor leido: {au['eventos'][0]['autor'] if au.get('eventos') else '(sin eventos)'}; colaboradores={au['distinct_contributors']}",
+        entrada="historia: un commit cuyo autor tiene letras fuera de cp1252 (como en commons-lang)")
     # A5 expectativa manual: valores fijados ANTES de ejecutar el programa (anexo, sección 6)
     ESPERADO={"prior_commits":2,"lines_added":2,"lines_deleted":1,"churn":3,"days_since_last_change":0,"distinct_contributors":1}
     dm=os.path.join(tempfile.mkdtemp(prefix="manual_"),"repo"); _g,_w,_rm,_c=_mkrepo(dm)
@@ -1310,7 +1327,7 @@ def selftest(fixdir=None, registro=None):
     bt1=analyze(R,T1,"Beta.java"); dt2=analyze(R,T2,"Delta.java")
     chk("igual nº de commits (1) con distinto conjunto de SHAs",
         bt1["prior_commits"]==1 and dt2["prior_commits"]==1 and set(bt1["commit_shas"])!=set(dt2["commit_shas"]))
-    c2sha=subprocess.run(["git","-C",R,"rev-list","-n1","cut-T2"],capture_output=True,text=True).stdout.strip()
+    c2sha=subprocess.run(["git","-C",R,"rev-list","-n1","cut-T2"],capture_output=True,encoding="utf-8",errors="replace").stdout.strip()
     chk("detached HEAD / SHA crudo aceptado", universe(R,c2sha)==["Delta.java","Gamma.java"])
     chk("universo de T1 invariante ante commits posteriores", universe(R,T1)==["Alpha.java","Beta.java"])
     ok=all(c["ok"] for c in cases)
