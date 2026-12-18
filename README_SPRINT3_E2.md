@@ -5,6 +5,7 @@
 
 | Versión de esta entrega | Commit (SHA completo) |
 |---|---|
+| Punto de partida del Sprint 3A (contrato v1.0, sobre la revisión de código `98de3cc`) | `8e64f02d102a7e18c06746bdbd9c0e79789792bc` |
 | Código del extractor (`scripts/sprint3_e2.py`) | `bf7e118e88bfdece47a6e8483641c8d27490839a` |
 | Salida publicada (`out_commons-lang/run/`) | `4d069d9bd9f06742561dfc0e59e7b96a21ed9d23` |
 | Commit final que contiene la entrega | se indica en el correo de avance (un archivo no puede contener el SHA de su propio commit) |
@@ -30,7 +31,10 @@ Las reglas quedan definidas en [`LONGITUDINAL_DATA_CONTRACT.md`](LONGITUDINAL_DA
 
 Requisitos: Git, Python 3 (≥ 3.7; en Windows `py` desde Git Bash) y un **clon completo** de commons-lang
 (`git clone https://github.com/apache/commons-lang repos/commons-lang`; la carpeta `repos/` está
-excluida del repositorio). Desde la raíz del clon:
+excluida del repositorio). Antes de interpretar conteos, confirma que el historial está completo:
+`git -C repos/commons-lang rev-parse --is-shallow-repository` debe devolver `false` (así fue en las
+ejecuciones de esta entrega: Windows 11, Git 2.52.0, Python 3.8.10; y Linux, Git 2.43, Python 3.13).
+Desde la raíz del clon:
 
 ```bash
 # 1) Autoprueba sobre repositorios controlados (no requiere commons-lang)          -> 56/56 PASS
@@ -145,5 +149,7 @@ para las 89 filas.
 ## 8. Archivos anteriores
 
 Los archivos `D3_*`, `D4_*`, `E2_CORREGIDO_commons-lang.csv` y `scripts/validate_e2.py` pertenecen al
-Sprint 2 y se conservan sin cambios como referencia. `scripts/build_fixture.sh` fue sustituido por los
+Sprint 2 y se conservan sin cambios como referencia. El procedimiento heredado es `scripts/validate_e2.py`
+en su versión `37094cc88b2210a66007e7457956260e5d7136cd` (cierre correctivo del 7 de noviembre); el vigente es
+`scripts/sprint3_e2.py`. Sus salidas no se mezclan: la vigente está sólo en `out_commons-lang/run/`. `scripts/build_fixture.sh` fue sustituido por los
 repositorios de prueba construidos en Python dentro de `sprint3_e2.py`.
