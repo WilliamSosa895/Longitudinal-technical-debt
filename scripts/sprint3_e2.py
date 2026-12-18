@@ -1,26 +1,40 @@
 # -*- coding: utf-8 -*-
 """
-sprint3_e2.py — Reconstrucción histórica E2 con identidad por episodios y cohortes as-of.
-Sprint 3A (William). Diseño FAIL-CLOSED: ante repo/tag/SHA inválidos o invariantes no
-satisfechas, ABORTA con código != 0 y NO promueve ningún resultado consumible.
+sprint3_e2.py — Reconstrucción histórica E2 (Sprint 3A, William Tehuatle Sosa).
+Diseño FAIL-CLOSED: ante insumos inválidos, errores de Git o invariantes no satisfechas
+termina con código != 0 y NO publica resultados; la última salida válida queda intacta.
 
-Novedades frente a Sprint 2:
-  A1  valida repo + tag + SHA esperado y su CORRESPONDENCIA; distingue error de Git de ruta
-      ausente; escribe en un directorio de STAGING y lo PROMUEVE a la salida sólo si todas
-      las invariantes pasan; conserva hashes SHA-256 COMPLETOS.
-  A2  clasifica cada evento (alta, renombre, movimiento, baja, copia, reintroducción,
-      indeterminado) y asigna episode_id; NO cruza un borrado para contar historia
-      (una reintroducción no hereda la historia del archivo eliminado).
-  A3  obtiene el UNIVERSO elegible del árbol de cada corte (no selecciona desde T5).
+  A1  valida repositorio, tag/SHA y su correspondencia; rechaza insumos vacíos y rutas
+      duplicadas; distingue error de lectura de Git de ruta ausente; escribe en staging y
+      promueve de forma ATÓMICA (si la activación falla, restaura la salida previa).
+  A2  identidad por LINAJES y EPISODIOS: alta verdadera, renombres >= 90 %, traslado vs baja,
+      reintroducción y ruta reutilizada (episodio nuevo, sin heredar historia), copia candidata;
+      project_id por configuración; clave única project_id+artifact_id+episode_id+decision_sha.
+  A3  universo del árbol de cada corte (producción/pruebas); decision_time con zona; un evento
+      se admite si es ancestro del corte y su instante de committer es <= al del corte (UTC);
+      una fecha discordante aísla la observación.
+  A4  E2_EVENTOS.csv (eventos incluidos y excluidos con motivo), evidence_status por campo y
+      provenance_ref; antes de publicar reconstruye las 6 métricas sólo desde los eventos.
+  A5  RUN_MANIFEST.json con SHA del código, insumos, configuración, cortes y huellas SHA-256
+      (los datos de la ejecución van aparte); comparación de ejecuciones y verificación de huellas.
 
-Comandos:
-  sprint3_e2.py universe   <repo> <tag|sha> [--sha SHA_ESPERADO]
-  sprint3_e2.py identity   <repo> <tag|sha> <path> [--sha SHA_ESPERADO]
-  sprint3_e2.py run        <repo> <cortes.json> <salida>
-  sprint3_e2.py --selftest [carpeta_fixture]
-cortes.json: {"T3":{"tag":"rel/commons-lang-3.18.0","sha":"5b59..."}, ...}
+Comandos (desde la raíz del repositorio; en Windows use "py" en lugar de "python3"):
+  run        <repo> <cortes.json> <seleccion.txt> <salida>   genera <salida>/run/
+  verificar  <carpeta run/>                                   reconstruye métricas (sin Git)
+  comparar   <run_1> <run_2> [--csv archivo.csv]              compara dos ejecuciones
+  huellas    <carpeta run/ dentro de un clon>                 huellas en Git y en el clon
+  casos      <salida> [--lang-repo <repo>]                    evidencia A2 (historias controladas)
+  cortes     <repo> <cortes.json> <seleccion.txt> <run/> <salida>          evidencia A3
+  metricas   <repo> <cortes.json> <seleccion.txt> <run/> <carpeta_sprint2> <salida>   evidencia A4
+  universe   <repo> <tag|sha> [--sha SHA_ESPERADO]           universo .java del corte
+  identity   <repo> <tag|sha> <ruta> [--sha SHA_ESPERADO]    identidad y métricas de una ruta
+  --selftest [carpeta_fixture] [--registro evidencia_e2/pruebas.csv]
 
-Salidas: 0 ok · 2 precondición/Git · 3 invariante · 4 autoprueba.
+cortes.json: {"project_id": "commons-lang",
+              "cortes": {"T3": {"tag": "rel/commons-lang-3.18.0", "sha": "5b59..."}, ...}}
+
+Códigos de salida: 0 ok · 1 verificación/comparación con diferencias · 2 precondición o error
+de Git · 3 invariante (no se publica) · 4 autoprueba con fallos.
 """
 import subprocess, sys, os, json, hashlib, tempfile, shutil
 
@@ -452,6 +466,18 @@ def sha256_full(path):
     with open(path,"rb") as f:
         for b in iter(lambda:f.read(8192),b""): h.update(b)
     return h.hexdigest()
+def code_identity():
+    """SHA-256 del script ejecutado + commit del repositorio del código y si el script difiere de él."""
+    me=os.path.abspath(__file__); d=os.path.dirname(me)
+    info={"script":"scripts/"+os.path.basename(me),"sha256":sha256_full(me),
+          "commit":"desconocido (no es un repositorio Git)","modificado_respecto_al_commit":None}
+    r=git_raw(d,"rev-parse","HEAD")
+    if r.returncode==0:
+        info["commit"]=r.stdout.strip()
+        st=git_raw(d,"status","--porcelain","--",me).stdout.strip()
+        info["modificado_respecto_al_commit"]=bool(st)
+    return info
+
 def write_csv(path, header, rows):
     import csv
     with open(path,"w",newline="",encoding="utf-8") as f:
@@ -476,9 +502,24 @@ def run(repo, cortes_json, focus_sel, outdir):
     if dup: die(f"rutas duplicadas en la selección (clave en conflicto, no se publica): {dup}",2)
     staging = tempfile.mkdtemp(prefix="stg_")
     try:
-        manifest={"project_id":project,"repo":os.path.abspath(repo),"cortes":{},"salidas":{},
-                  "regla_identidad":"episodios por alta/baja/renombre; reintroduccion no hereda historia; prior_commits del episodio vivo",
-                  "nota_cohorte":"la seleccion de enfoque es de desarrollo/regresion (no muestra confirmatoria); el universo elegible se deriva del arbol de cada corte"}
+        manifest={"esquema_manifiesto":"2","project_id":project,
+                  "codigo":code_identity(),
+                  "configuracion":{"archivo":os.path.basename(cortes_json),"sha256":sha256_full(cortes_json),"contenido":cfg},
+                  "seleccion":{"archivo":os.path.basename(focus_sel),"sha256":sha256_full(focus_sel),"rutas":len(focus)},
+                  "comando":f"run <LANG_REPO> {os.path.basename(cortes_json)} {os.path.basename(focus_sel)} <DESTINO>",
+                  "reglas":{"identidad":"linajes y episodios: alta verdadera, renombres >= 90 %, traslado vs baja; una reintroduccion o ruta reutilizada abre episodio nuevo y no hereda historia",
+                            "eventos":"historial completo (--full-history) acotado a cada segmento del linaje; fusiones excluidas; un commit cuenta una vez",
+                            "temporal":"evento admitido si es ancestro del corte y su instante de committer es <= al del corte (UTC)",
+                            "recencia":"dias de calendario entre las fechas UTC del corte y del ultimo evento admitido",
+                            "colaboradores":"nombre de autor tal como aparece en el commit"},
+                  "nota_cohorte":"las 30 rutas son cohorte de desarrollo/regresion (no muestra confirmatoria); el universo se deriva del arbol de cada corte",
+                  "cortes":{},"salidas":{},
+                  "ejecucion":{"nota":"datos propios de esta ejecucion: NO se comparan entre ejecuciones",
+                               "fecha_utc":_dt.now(_tz.utc).replace(microsecond=0).isoformat(),
+                               "python":sys.version.split()[0],
+                               "git":git_raw(".","--version").stdout.strip(),
+                               "argv":[os.path.basename(sys.argv[0])]+sys.argv[1:],
+                               "repo_local":os.path.abspath(repo),"destino_local":os.path.abspath(outdir)}}
         # A3: universo por corte (rápido: todo el árbol)
         for name,sha in resolved.items():
             uni = universe(repo, sha)
@@ -519,6 +560,11 @@ def run(repo, cortes_json, focus_sel, outdir):
         write_csv(os.path.join(staging,"E2_REGISTRO_IDENTIDAD.csv"),
                   ["project_id","artifact_id","episode_id","decision_sha","path_at_decision","identity_status"],
                   [[r[0],r[1],r[2],r[4],r[3],r[8]] for r in detail if r[6]=="elegible"])
+        if os.environ.get("SPRINT3_SIMULAR_EVENTOS_ALTERADOS")=="1":   # SOLO para la autoprueba A4/A5
+            ev_rows=[list(r) for r in ev_rows]
+            for r in ev_rows:
+                if r[EVENT_HDR.index("decision")]=="incluido":
+                    r[EVENT_HDR.index("lines_added")]=int(r[EVENT_HDR.index("lines_added")])+1; break
         write_csv(os.path.join(staging,"E2_EVENTOS.csv"), EVENT_HDR, ev_rows)
         # invariante: fila elegible nunca con prior_commits<1
         bad=[r for r in detail if r[6]=="elegible" and (r[10]=="" or int(r[10])<1)]
@@ -529,8 +575,8 @@ def run(repo, cortes_json, focus_sel, outdir):
         if problemas: die("verificación A4 fallida (no se publica): "+" | ".join(problemas[:5]),3)
         for f in sorted(os.listdir(staging)):
             manifest["salidas"][f]=sha256_full(os.path.join(staging,f))
-        json.dump(manifest, open(os.path.join(staging,"RUN_MANIFEST.json"),"w",encoding="utf-8"),
-                  indent=2, ensure_ascii=False)
+        with open(os.path.join(staging,"RUN_MANIFEST.json"),"w",encoding="utf-8",newline="\n") as f:
+            json.dump(manifest, f, indent=2, ensure_ascii=False); f.write("\n")   # sin su propia huella
         # A1: promoción ATÓMICA. La salida válida previa se conserva hasta que la nueva
         # esté completa; si la activación falla, se restaura la previa (nunca se queda sin salida).
         os.makedirs(outdir, exist_ok=True)
@@ -540,9 +586,12 @@ def run(repo, cortes_json, focus_sel, outdir):
         if os.path.isdir(bak_dir): shutil.rmtree(bak_dir)
         if os.path.isdir(run_dir): os.rename(run_dir, bak_dir)   # preserva la válida previa
         try:
+            if os.environ.get("SPRINT3_SIMULAR_FALLA_ACTIVACION")=="1":   # SOLO para la autoprueba A1/A5
+                raise OSError("falla simulada justo al activar los resultados")
             os.rename(new_dir, run_dir)                     # activación
         except Exception as e:
             if os.path.isdir(bak_dir): os.rename(bak_dir, run_dir)   # restaura la previa
+            shutil.rmtree(new_dir, ignore_errors=True)               # no deja la salida a medias
             die(f"fallo al activar la nueva salida; se conservó la salida válida anterior: {e}",3)
         shutil.rmtree(bak_dir, ignore_errors=True)
         print(f"OK: promovido {run_dir}; cortes={list(resolved)}; enfoque={len(focus)} archivos x {len(resolved)} cortes.")
@@ -779,6 +828,14 @@ def build_a3_histories(base):
     w("A.java","class A {}\n"); u1=c("c1: alta de A a las 20:00 -06:00 del dia 1","2021-09-01",hora="20:00:00",zona="-06:00")
     w("B.java","class B {}\n"); u2=c("c2: corte a las 03:00 UTC del dia 2","2021-09-02",hora="03:00:00",zona="+00:00")
     H["recencia_utc"]={"repo":d,"cortes":{"T":u2},"shas":{"c1":u1,"c2":u2}}
+    # 5) Rama lateral que SÍ se fusiona: el cambio lateral cuenta una vez; el commit de fusión no se suma
+    d=os.path.join(base,"fusion"); g,w,rm,c=_mkrepo(d)
+    w("A.java","class A {}\n"); m1=c("c1: alta de A","2021-11-01")
+    principal=g("rev-parse","--abbrev-ref","HEAD")
+    g("checkout","-q","-b","lateral"); w("A.java","class A { int lateral; }\n"); m2=c("c2: cambio de A en rama lateral","2021-11-02")
+    g("checkout","-q",principal); w("B.java","class B {}\n"); m3=c("c3: solo toca B","2021-11-03")
+    g("merge","-q","--no-ff","-m","c4: fusion de la rama lateral","lateral",date="2021-11-04"); m4=g("rev-parse","HEAD")
+    H["fusion"]={"repo":d,"cortes":{"T":m4},"shas":{"c1":m1,"c2":m2,"c3":m3,"c4":m4}}
     return H
 
 def evidencia_cortes(repo, cfg_path, focus_sel, run_dir, outdir):
@@ -941,12 +998,102 @@ def evidencia_metricas(repo, cfg_path, focus_sel, run_dir, sprint2_dir, outdir):
           f"F003={len(f3)} eventos; alias={len(al)} observaciones")
     return 1 if noexp else 0
 
+
+# ---------- A5: repetición e integridad (anexo Sprint 3A, sección 6) ----------
+SECCIONES_COMPARABLES=["esquema_manifiesto","project_id","codigo","configuracion","seleccion","comando","reglas","cortes","salidas"]
+
+def comparar(dir1, dir2, salida_csv=None):
+    """Compara dos carpetas run/ de ejecuciones distintas. Los archivos de datos deben coincidir
+       byte a byte; del manifiesto se comparan sólo las secciones de datos (no 'ejecucion')."""
+    import csv as _csv
+    from collections import Counter
+    f1={f for f in os.listdir(dir1) if f!="RUN_MANIFEST.json"}; f2={f for f in os.listdir(dir2) if f!="RUN_MANIFEST.json"}
+    filas=[]; ok=True
+    for f in sorted(f1|f2):
+        h1=sha256_full(os.path.join(dir1,f)) if f in f1 else "(falta)"
+        h2=sha256_full(os.path.join(dir2,f)) if f in f2 else "(falta)"
+        filas.append([f,h1,h2,"SI" if h1==h2 else "NO"]); ok&=(h1==h2)
+    m1=json.load(open(os.path.join(dir1,"RUN_MANIFEST.json"),encoding="utf-8"))
+    m2=json.load(open(os.path.join(dir2,"RUN_MANIFEST.json"),encoding="utf-8"))
+    for k in SECCIONES_COMPARABLES:
+        igual=m1.get(k)==m2.get(k); ok&=igual
+        filas.append([f"RUN_MANIFEST.json#{k}","","","SI" if igual else "NO"])
+    filas.append(["RUN_MANIFEST.json#ejecucion (informativo, no se compara)",
+                  m1.get("ejecucion",{}).get("fecha_utc",""),m2.get("ejecucion",{}).get("fecha_utc",""),"n/a"])
+    ds=list(_csv.DictReader(open(os.path.join(dir1,"E2_DATASET_CONTRATO.csv"),encoding="utf-8")))
+    ev=list(_csv.DictReader(open(os.path.join(dir1,"E2_EVENTOS.csv"),encoding="utf-8")))
+    resumen=(f"observaciones={len(ds)}; elegibles={sum(r['eligibility_status']=='elegible' for r in ds)}; "
+             f"motivos={dict(Counter(r['motivo'] for r in ds if r['motivo']))}; "
+             f"eventos incluidos={sum(e['decision']=='incluido' for e in ev)}, excluidos={sum(e['decision']=='excluido' for e in ev)}")
+    if salida_csv:
+        os.makedirs(os.path.dirname(os.path.abspath(salida_csv)),exist_ok=True)
+        write_csv(salida_csv,["archivo_o_seccion","sha256_ejecucion_1","sha256_ejecucion_2","identico"],filas)
+    for f in filas: print(f"  {'OK ' if f[3] in ('SI','n/a') else 'DIF'} {f[0]}")
+    print(("COMPARACION: IDENTICAS - " if ok else "COMPARACION: DIFIEREN - ")+resumen)
+    return 0 if ok else 1
+
+def huellas(run_dir):
+    """Verifica, en un clon, que cada salida declarada en RUN_MANIFEST.json tenga la misma huella
+       SHA-256 en los bytes guardados en Git (HEAD) y en los bytes descargados; y que el manifiesto
+       declare TODAS las tablas presentes (ninguna tabla antigua se entrega como actual)."""
+    man=json.load(open(os.path.join(run_dir,"RUN_MANIFEST.json"),encoding="utf-8")); sal=man.get("salidas") or {}
+    if not sal: print("El manifiesto no declara salidas"); return 1
+    presentes={f for f in os.listdir(run_dir) if f!="RUN_MANIFEST.json"}
+    fallos=0; en_repo=git_raw(run_dir,"rev-parse","--is-inside-work-tree").returncode==0
+    for nombre,esperado in sorted(sal.items()):
+        ruta=os.path.join(run_dir,nombre)
+        local=os.path.isfile(ruta) and sha256_full(ruta)==esperado
+        if en_repo:
+            r=subprocess.run(["git","-C",run_dir,"show","HEAD:./"+nombre],capture_output=True)
+            en_git=r.returncode==0 and hashlib.sha256(r.stdout).hexdigest()==esperado
+        else: en_git=None
+        print(f"  {nombre:34} Git {en_git}  clon {local}")
+        fallos+=int(not local or en_git is False)
+    sobran=sorted(presentes-set(sal)); faltan=sorted(set(sal)-presentes)
+    if sobran: print(f"  tablas presentes NO declaradas en el manifiesto: {sobran}"); fallos+=len(sobran)
+    if faltan: print(f"  tablas declaradas que no estan: {faltan}"); fallos+=len(faltan)
+    print("HUELLAS: OK - todas las salidas coinciden en Git y en el clon; el manifiesto declara todas las tablas"
+          if not fallos else f"HUELLAS: FALLA ({fallos})")
+    return 1 if fallos else 0
+
 # ---------- AUTOPRUEBA (positivas + negativas) sobre el fixture ----------
-def selftest(fixdir=None):
+PRUEBAS_HDR=["caso","entrada_o_historia","comando","resultado_esperado","resultado_observado",
+             "codigo_salida","estado","ubicacion_evidencia"]
+
+def selftest(fixdir=None, registro=None):
     fixdir = fixdir or os.path.join(tempfile.mkdtemp(prefix="fix_"),"repo")
     build_fixture_py(fixdir)
-    R=fixdir; cases=[]
-    def chk(name, cond): cases.append((name, bool(cond)))
+    R=fixdir; cases=[]; detalle=[]
+    me=os.path.abspath(__file__)
+    ENT="fixture controlado (build_fixture_py: Alpha/Beta/Gamma/Delta; cortes cut-T1..cut-T3)"
+    CMD="py scripts/sprint3_e2.py --selftest"
+    PH={R:"<fixture>"}
+    def _disp(x):
+        x=str(x)
+        for k,v in sorted(PH.items(), key=lambda kv:-len(kv[0])): x=x.replace(k,v).replace(k.replace("\\","/"),v)
+        return x.replace("\\","/")          # mismo texto en Windows y Linux
+    def chk(name, cond, esp=None, obs=None, entrada=ENT, comando=CMD, codigo="", ubic=None):
+        cases.append({"caso":name,"ok":bool(cond),"entrada_o_historia":entrada,"comando":_disp(comando),
+                      "resultado_esperado":_disp(esp if esp is not None else name),
+                      "resultado_observado":_disp(obs if obs is not None else ("se cumple" if cond else "NO se cumple")),
+                      "codigo_salida":codigo,"ubicacion_evidencia":ubic or f"scripts/sprint3_e2.py: selftest(), caso '{name}'"})
+    def run_cli(args, env_extra=None):
+        env=dict(os.environ); env["PYTHONIOENCODING"]="utf-8"
+        if env_extra: env.update(env_extra)
+        r=subprocess.run([sys.executable,me,*args],capture_output=True,env=env)
+        return r.returncode,(r.stderr+r.stdout).decode("utf-8","replace")
+    def _primera(msg): return (msg.strip().splitlines() or [""])[0][:180]
+    def _huellas_dir(d):
+        return {f:sha256_full(os.path.join(d,f)) for f in sorted(os.listdir(d))} if os.path.isdir(d) else None
+    def neg(name, args, codigo, fragmento, estado_ok, estado_desc, entrada=ENT, env_extra=None):
+        """Prueba NEGATIVA: el rechazo cuenta como correcto sólo si coincide el código de salida,
+           el mensaje explica la causa y el estado final de los archivos es el previsto."""
+        c,msg=run_cli(args, env_extra); est=bool(estado_ok())
+        linea=next((l.strip()[:180] for l in msg.splitlines() if fragmento in l), _primera(msg))
+        chk(name, c==codigo and fragmento in msg and est,
+            esp=f"rechazo con codigo {codigo}; mensaje con '{fragmento}'; {estado_desc}",
+            obs=f"codigo {c}; mensaje: {linea}; estado de archivos: {'el previsto' if est else 'NO el previsto'}",
+            entrada=entrada, comando="py scripts/sprint3_e2.py "+" ".join(args), codigo=c)
     T1=resolve_cut(R,"cut-T1"); T2=resolve_cut(R,"cut-T2"); T3=resolve_cut(R,"cut-T3")
     # A3 universo as-of
     chk("universo T1 = {Alpha,Beta}", universe(R,T1)==["Alpha.java","Beta.java"])
@@ -963,22 +1110,29 @@ def selftest(fixdir=None):
     chk("Beta@T3 es reintroduccion", b3["identity_status"]=="indeterminado_reintroduccion")
     chk("Beta@T3 prior_commits = 1 (NO hereda la Beta vieja)", b3["prior_commits"]==1)
     chk("Beta@T3 episodio = ep2", b3["episode_id"]=="Beta.java#ep2")
-    # A1 negativas (fail-closed): deben abortar -> las corremos como subproceso
-    me=os.path.abspath(__file__)
-    def rc(args): return subprocess.run([sys.executable,me,*args],capture_output=True,text=True).returncode
-    chk("repo inexistente aborta", rc(["universe","/no/existe","cut-T1"])!=0)
-    chk("tag/SHA inexistente aborta", rc(["universe",R,"cut-NADA"])!=0)
-    chk("discrepancia tag/SHA aborta", rc(["universe",R,"cut-T1","--sha","0"*40])!=0)
+    # A1 negativas (fail-closed): código, mensaje y estado de archivos
+    def rc(args): return run_cli(args)[0]
+    _solo_lectura=lambda: True
+    neg("repo inexistente aborta", ["universe","/no/existe","cut-T1"], 2, "la ruta del repositorio no existe",
+        _solo_lectura, "consulta de solo lectura: no escribe archivos")
+    neg("tag/SHA inexistente aborta", ["universe",R,"cut-NADA"], 2, "(tag/SHA no existe)",
+        _solo_lectura, "consulta de solo lectura: no escribe archivos")
+    neg("discrepancia tag/SHA aborta", ["universe",R,"cut-T1","--sha","0"*40], 2, "discrepancia tag/SHA",
+        _solo_lectura, "consulta de solo lectura: no escribe archivos")
     # A1 lectura de Git vs ausencia: una ruta ausente es False; un error de lectura ABORTA
     chk("ruta ausente en el arbol = False (no error)", path_in_tree(R,T1,"NoExiste.java")==False)
     def _exits(fn):
+        """(se detuvo?, mensaje) de una llamada en el mismo proceso."""
         import io, contextlib
+        buf=io.StringIO()
         try:
-            with contextlib.redirect_stderr(io.StringIO()): fn()
-            return False
-        except SystemExit: return True
-    chk("error de lectura de Git se detiene (no es no_nacido)",
-        _exits(lambda: path_in_tree(R,"deadbeef"*5,"Alpha.java")))
+            with contextlib.redirect_stderr(buf): fn()
+            return False, buf.getvalue()
+        except SystemExit: return True, buf.getvalue()
+    _e,_m=_exits(lambda: path_in_tree(R,"deadbeef"*5,"Alpha.java"))
+    chk("error de lectura de Git se detiene (no es no_nacido)", _e and "error de lectura de Git" in _m and "ERROR[2]" in _m,
+        esp="se detiene con ERROR[2] 'error de lectura de Git' (no devuelve 'ausente' ni 'no_nacido')",
+        obs=f"se detuvo={_e}; mensaje: {_primera(_m)}", codigo=2 if _e else 0)
     # A1 run(): insumos incompletos y rutas duplicadas se rechazan antes de publicar
     a1=tempfile.mkdtemp(prefix="a1_")
     def _wr(name, text):
@@ -991,19 +1145,32 @@ def selftest(fixdir=None):
     fsel=_wr("focus.txt","Beta.java\n")
     sel_vacia=_wr("sel_vacia.txt","\n  \n")
     sel_dup=_wr("sel_dup.txt","Beta.java\nBeta.java\n")
-    out=os.path.join(a1,"out")
-    chk("configuracion sin project_id se rechaza", rc(["run",R,cj_sin_pid,fsel,out])!=0)
-    chk("plan de cortes vacio se rechaza", rc(["run",R,cj_vacio,fsel,out])!=0)
-    chk("seleccion vacia se rechaza", rc(["run",R,cj,sel_vacia,out])!=0)
-    chk("ruta duplicada en la seleccion se rechaza", rc(["run",R,cj,sel_dup,out])!=0)
+    PH[a1]="<tmp>"
+    def _sin_salida(o): return lambda: not os.path.exists(os.path.join(o,"run"))
+    _ns="no se publica ninguna carpeta run/"
+    o_=os.path.join(a1,"neg_pid"); neg("configuracion sin project_id se rechaza", ["run",R,cj_sin_pid,fsel,o_], 2, "se requiere", _sin_salida(o_), _ns)
+    o_=os.path.join(a1,"neg_vacio"); neg("plan de cortes vacio se rechaza", ["run",R,cj_vacio,fsel,o_], 2, "plan de cortes", _sin_salida(o_), _ns)
+    o_=os.path.join(a1,"neg_sel"); neg("seleccion vacia se rechaza", ["run",R,cj,sel_vacia,o_], 2, "no hay rutas que analizar", _sin_salida(o_), _ns)
+    o_=os.path.join(a1,"neg_dup"); neg("ruta duplicada en la seleccion se rechaza", ["run",R,cj,sel_dup,o_], 2, "rutas duplicadas", _sin_salida(o_), _ns)
     # A1 promocion atomica: una ejecucion fallida NO destruye la salida valida previa
-    chk("ejecucion valida publica run/", rc(["run",R,cj,fsel,out])==0 and os.path.isdir(os.path.join(out,"run")))
-    _m1=open(os.path.join(out,"run","RUN_MANIFEST.json"),encoding="utf-8").read()
-    rc(["run",R,cj,sel_dup,out])   # intento fallido posterior
-    _m2p=os.path.join(out,"run","RUN_MANIFEST.json")
-    chk("fallo posterior conserva intacta la salida valida previa",
-        os.path.isfile(_m2p) and open(_m2p,encoding="utf-8").read()==_m1
-        and not os.path.isdir(os.path.join(out,"run.new")) and not os.path.isdir(os.path.join(out,"run.bak")))
+    out=os.path.join(a1,"out")
+    _c,_msg=run_cli(["run",R,cj,fsel,out])
+    chk("ejecucion valida publica run/", _c==0 and os.path.isdir(os.path.join(out,"run")),
+        esp="codigo 0 y carpeta run/ publicada", obs=f"codigo {_c}; run/ existe={os.path.isdir(os.path.join(out,'run'))}",
+        comando="py scripts/sprint3_e2.py run <fixture> <tmp>/cortes.json <tmp>/focus.txt <tmp>/out", codigo=_c)
+    _antes=_huellas_dir(os.path.join(out,"run"))
+    _intacta=lambda: _huellas_dir(os.path.join(out,"run"))==_antes and not os.path.isdir(os.path.join(out,"run.new")) \
+                     and not os.path.isdir(os.path.join(out,"run.bak"))
+    neg("fallo posterior conserva intacta la salida valida previa", ["run",R,cj,sel_dup,out], 2, "rutas duplicadas",
+        _intacta, "run/ previa identica (mismas huellas de todos sus archivos); sin run.new ni run.bak")
+    neg("A1 falla simulada JUSTO al activar: se conserva la salida valida previa", ["run",R,cj,fsel,out], 3,
+        "fallo al activar la nueva salida", _intacta,
+        "run/ previa identica (mismas huellas); la salida nueva a medias se elimina; sin run.new ni run.bak",
+        env_extra={"SPRINT3_SIMULAR_FALLA_ACTIVACION":"1"})
+    neg("A4 run() no publica si las metricas no se reconstruyen desde los eventos", ["run",R,cj,fsel,out], 3,
+        "A4 fallida (no se publica)", _intacta,
+        "run/ previa identica (mismas huellas); la salida con eventos alterados no se publica",
+        env_extra={"SPRINT3_SIMULAR_EVENTOS_ALTERADOS":"1"})
     # A2 historias controladas (resultados esperados definidos a mano)
     H=build_a2_histories(os.path.join(tempfile.mkdtemp(prefix="hist_"),"h"))
     rows=eval_a2(H)
@@ -1013,9 +1180,20 @@ def selftest(fixdir=None):
             all(r["estado"]=="cumple" for r in rc_))
     ra=a2_rows_by(rows,"reutilizacion_rutas","T","A.java"); rd=a2_rows_by(rows,"reutilizacion_rutas","T","D.java")
     chk("A2 reutilizacion: A y D vivos con claves distintas", (ra["artifact_id"],ra["episode_id"])!=(rd["artifact_id"],rd["episode_id"]))
-    chk("A2 conflicto de claves bloquea la publicacion",
-        _exits(lambda: check_keys([["p","A.java","A.java#ep1","A.java","s"+"0"*39,"","elegible"],
-                                   ["p","A.java","A.java#ep1","D.java","s"+"0"*39,"","elegible"]])))
+    _e,_m=_exits(lambda: check_keys([["p","A.java","A.java#ep1","A.java","s"+"0"*39,"","elegible"],
+                                      ["p","A.java","A.java#ep1","D.java","s"+"0"*39,"","elegible"]]))
+    chk("A2 conflicto de claves bloquea la publicacion", _e and "conflicto de claves" in _m and "ERROR[3]" in _m,
+        esp="se detiene con ERROR[3] 'conflicto de claves' mostrando las dos rutas en conflicto",
+        obs=f"se detuvo={_e}; mensaje: {_primera(_m)}", codigo=3 if _e else 0,
+        entrada="dos filas elegibles (A.java y D.java) con la misma clave")
+    for r_ in rows:
+        detalle.append({"caso":f"A2 consulta {r_['caso']} {r_['corte']} {r_['ruta']}","ok":r_["estado"]=="cumple",
+                        "entrada_o_historia":f"historia controlada '{r_['caso']}' (build_a2_histories)",
+                        "comando":"py scripts/sprint3_e2.py casos evidencia_e2/a2","resultado_esperado":r_["esperado"],
+                        "resultado_observado":f"artifact={r_['artifact_id']}; episodio={r_['episode_id']}; "
+                                              f"identidad={r_['identity_status'] or '-'}; motivo={r_['motivo'] or '-'}; "
+                                              f"prior_commits={r_['prior_commits']}; shas={r_['shas_incluidos'] or '-'}",
+                        "codigo_salida":"","ubicacion_evidencia":f"evidencia_e2/a2/casos_identidad.csv (caso={r_['caso']}, corte={r_['corte']}, ruta={r_['ruta']})"})
     hr=H["reutilizacion_rutas"]; cfgr=_wr("reuso.json", json.dumps({"project_id":"fixture","cortes":{"T":{"sha":hr["cortes"]["T"]}}}))
     s_ad=_wr("ad.txt","A.java\nD.java\n"); s_da=_wr("da.txt","D.java\nA.java\n")
     otro=os.path.join(tempfile.mkdtemp(prefix="otra_carpeta_"),"clon_movido")
@@ -1047,6 +1225,15 @@ def selftest(fixdir=None):
     h=H3["rama_lateral"]; la=analyze(h["repo"],h["cortes"]["T"],"A.java")
     chk("A3 rama lateral no fusionada no aporta eventos",
         la["commit_shas"]==[h["shas"]["c1"]] and h["shas"]["c2"] not in la["commit_shas"] and la["days_since_last_change"]==2)
+    h=H3["fusion"]; fu=analyze(h["repo"],h["cortes"]["T"],"A.java")
+    _ex={e["sha"]:e["motivo"] for e in fu["eventos_excluidos"]}
+    chk("A4 fusion: el cambio lateral cuenta una vez y el commit de fusion se excluye con motivo",
+        fu["commit_shas"]==sorted([h["shas"]["c1"],h["shas"]["c2"]]) and fu["prior_commits"]==2
+        and _ex.get(h["shas"]["c4"],"").startswith("fusion"),
+        esp="incluidos {c1,c2}; prior_commits=2; c4 (fusion) excluido con motivo 'fusion'",
+        obs=f"incluidos={[x[:10] for x in fu['commit_shas']]}; prior_commits={fu['prior_commits']}; "
+            f"c4 excluido con motivo: {_ex.get(h['shas']['c4'],'(no excluido)')[:60]}",
+        entrada="historia: alta de A; cambio de A en rama lateral; cambio de B en principal; fusion --no-ff (corte)")
     h=H3["recencia_utc"]; ru=analyze(h["repo"],h["cortes"]["T"],"A.java")
     chk("A3 recencia en UTC: 20:00 -06:00 (dia 1) vs 03:00 UTC (dia 2) = 0 dias, elegible",
         ru["eligibility_status"]=="elegible" and ru["days_since_last_change"]==0)
@@ -1099,8 +1286,23 @@ def selftest(fixdir=None):
             c=l.split(",")
             if c[j]=="incluido": c[i]=str(int(c[i])+1); rows[n]=",".join(c); break
         return rows
-    chk("A4 verificar detecta un evento alterado (+1 linea)", _tamper("E2_EVENTOS.csv",_sube_lineas)!=0)
-    chk("A4 verificar detecta una fila borrada del registro de identidad", _tamper("E2_REGISTRO_IDENTIDAD.csv",lambda r:r[:-1])!=0)
+    def _neg_tamper(name, fname, fn, fragmento):
+        t=os.path.join(a1,"tamper_"+fname); _tamper(fname, fn); antes=_huellas_dir(t)
+        neg(name, ["verificar",t], 1, fragmento, lambda: _huellas_dir(t)==antes,
+            "verificar es de solo lectura: los archivos quedan iguales",
+            entrada=f"copia de run/ del fixture con {fname} alterado")
+    _neg_tamper("A4 verificar detecta un evento alterado (+1 linea)","E2_EVENTOS.csv",_sube_lineas,"lines_added: dataset=")
+    _neg_tamper("A4 verificar detecta una fila borrada del registro de identidad","E2_REGISTRO_IDENTIDAD.csv",
+                lambda r:r[:-1],"en dataset y no en registro")
+    # A5 expectativa manual: valores fijados ANTES de ejecutar el programa (anexo, sección 6)
+    ESPERADO={"prior_commits":2,"lines_added":2,"lines_deleted":1,"churn":3,"days_since_last_change":0,"distinct_contributors":1}
+    dm=os.path.join(tempfile.mkdtemp(prefix="manual_"),"repo"); _g,_w,_rm,_c=_mkrepo(dm)
+    _w("A.java","linea original\n"); _c("dia 1: el autor crea A.java con una linea","2021-10-01")
+    _w("A.java","linea sustituida\n"); m2=_c("dia 2: el mismo autor sustituye esa linea","2021-10-02")
+    am=analyze(dm,m2,"A.java"); obsm={k:am[k] for k in ESPERADO}
+    chk("A5 expectativa manual: A.java creada el dia 1 y su linea sustituida el dia 2 (corte en el 2o commit)",
+        obsm==ESPERADO, esp=json.dumps(ESPERADO), obs=json.dumps(obsm),
+        entrada="historia manual: un mismo autor crea A.java con 1 linea (dia 1) y la sustituye por otra (dia 2); corte = 2o commit")
     # A5 reproducibilidad / robustez
     r1=analyze(R,T3,"Gamma.java"); r2=analyze(R,T3,"Gamma.java")
     chk("dos corridas identicas (determinismo)", r1==r2)
@@ -1111,9 +1313,14 @@ def selftest(fixdir=None):
     c2sha=subprocess.run(["git","-C",R,"rev-list","-n1","cut-T2"],capture_output=True,text=True).stdout.strip()
     chk("detached HEAD / SHA crudo aceptado", universe(R,c2sha)==["Delta.java","Gamma.java"])
     chk("universo de T1 invariante ante commits posteriores", universe(R,T1)==["Alpha.java","Beta.java"])
-    ok=all(c for _,c in cases)
+    ok=all(c["ok"] for c in cases)
     print("=== AUTOPRUEBA sprint3_e2.py (fixture controlado) ===")
-    for n,c in cases: print(f"  [{'PASS' if c else 'FALLA'}] {n}")
+    for c in cases: print(f"  [{'PASS' if c['ok'] else 'FALLA'}] {c['caso']}")
+    if registro:   # se escribe SIEMPRE (también si hay fallos: los fallos se informan)
+        write_csv(registro, PRUEBAS_HDR, [[c["caso"],c["entrada_o_historia"],c["comando"],c["resultado_esperado"],
+                  c["resultado_observado"],c["codigo_salida"],"cumple" if c["ok"] else "falla",c["ubicacion_evidencia"]]
+                  for c in cases+detalle])
+        print(f"registro de pruebas -> {registro} ({len(cases)} pruebas + {len(detalle)} consultas A2)")
     if not ok: sys.exit(4)
     print(f"AUTOPRUEBA: {len(cases)}/{len(cases)} PASS (positivas y negativas).")
     return 0
@@ -1123,8 +1330,9 @@ if __name__=="__main__":
     def opt(flag):
         return a[a.index(flag)+1] if flag in a else None
     if not a: die("ver encabezado para uso",2)
-    if a[0]=="--selftest":
-        sys.exit(selftest(a[1] if len(a)>1 else None))
+    if a[0]=="--selftest":     # --selftest [carpeta_fixture] [--registro evidencia_e2/pruebas.csv]
+        reg=opt("--registro"); resto=[x for x in a[1:] if x not in ("--registro",reg)]
+        sys.exit(selftest(resto[0] if resto else None, reg))
     cmd=a[0]
     if cmd=="universe":
         repo=a[1]; ensure_repo(repo); sha=resolve_cut(repo,a[2],opt("--sha"))
@@ -1135,6 +1343,10 @@ if __name__=="__main__":
         print(json.dumps(analyze(repo,sha,a[3]), ensure_ascii=False, indent=2)); sys.exit(0)
     if cmd=="metricas":   # repo cortes.json seleccion run_dir carpeta_sprint2 salida
         sys.exit(evidencia_metricas(a[1],a[2],a[3],a[4],a[5],a[6]))
+    if cmd=="comparar":   # run_dir_1 run_dir_2 [--csv salida.csv]
+        sys.exit(comparar(a[1],a[2],opt("--csv")))
+    if cmd=="huellas":    # carpeta run/ dentro de un clon (verifica Git HEAD y bytes descargados)
+        sys.exit(huellas(a[1]))
     if cmd=="verificar":
         sys.exit(verificar(a[1]))                       # carpeta run/ (no requiere Git)
     if cmd=="cortes":

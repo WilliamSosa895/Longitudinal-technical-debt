@@ -1,0 +1,10 @@
+# Finales de linea fijos (LF) en todos los equipos: asi las huellas SHA-256 de RUN_MANIFEST.json
+# coinciden en Windows y en Linux aunque Git este configurado con core.autocrlf=true.
+# Reglas existentes (se conservan):
+*.sh text eol=lf
+*.py text eol=lf
+# Reglas nuevas (Sprint 3A, A5): datos, configuracion e insumos
+*.csv text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
