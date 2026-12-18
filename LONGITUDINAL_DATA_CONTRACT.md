@@ -1,71 +1,98 @@
-# Contrato de datos longitudinales — E2 (versión final para revisión de la dirección)
+# Contrato de datos longitudinales — E2
 
-**Proyecto Guiado · Sprint 3 · William y Yatana**
-**Estado:** **versión final desde E2.** 1.0 (2026-12-10). Cierra el lado E2; las reglas que dependen de E3 quedan marcadas como **no confirmadas por E3 → a criterio de la dirección**.
-**Piloto de desarrollo/regresión:** Apache Commons Lang. No contiene datos confirmatorios.
+**Proyecto Guiado · Sprint 3A · William Tehuatle Sosa**
+**Versión:** 2.0 (2026-12-18). Sustituye a la 1.0 (2026-12-10, commit `8e64f02`), cuyo historial se
+conserva en Git. Incorpora las reglas que el Sprint 3A fijó y verificó (A1–A5).
+**Estado:** el lado **E2 está implementado y verificado**; las reglas que dependen de E3 y E1 siguen
+**no confirmadas → a criterio de la dirección**. E2 no asume ni fabrica la medición de E3.
+**Piloto de desarrollo/regresión:** Apache Commons Lang (30 rutas). No contiene datos confirmatorios.
 
-> Por indicación de la dirección (diciembre 2026), y ante la no confirmación de E3 en tiempo pese a
-> solicitarla de forma reiterada, William entrega esta versión final a partir de E2 y del extractor
-> `sprint3_e2.py`. **E2 no asume ni fabrica la medición de E3.** Las reglas que dependen de E3 se
-> dejan explícitas como pendientes de confirmación, para que la dirección decida; las diferencias
-> legítimas de medición se documentan, no se ocultan. El esquema no se cambia unilateralmente
-> después de acordado.
+> El esquema no se cambia unilateralmente después de acordado. Toda diferencia de medición se documenta
+> con sus SHA, sin sustituir valores en silencio.
 
-## 1. Estructura de una observación
+## 1. Observación y clave
 
-Una observación = un archivo **identificable** en un corte histórico exacto. Clave y campos:
+Una observación = **un archivo identificable en un corte histórico exacto**.
 
-| Campo | Nombre real | Tipo | Regla de validación |
-|---|---|---|---|
-| `project_id` | `project_id` | texto | No vacío; un repositorio = un `project_id` estable (p. ej. `commons-lang`). |
-| `artifact_id` | `artifact_id` | texto | Identidad lógica persistente (raíz de identidad); **no** es el path y **no** depende del orden de filas. |
-| `episode_id` | `episode_id` | texto | `<raíz>#ep<n>`; un episodio = vida continua entre un alta y su baja. No fusiona reintroducciones ambiguas. |
-| `path_at_decision` | `path_at_decision` | texto | Ruta del archivo en el **árbol del corte**; debe existir (`git cat-file -e decision_sha:path`). |
-| `decision_sha` | `decision_sha` | hex(40) | SHA **completo** del commit del corte; debe resolver y, si se da un tag, corresponder al tag. |
-| `decision_time` | `decision_time` | fecha ISO + TZ | Fecha del *committer* del commit del corte, con zona horaria explícita; una fecha sola no prueba disponibilidad. |
-| `eligibility_status` | `eligibility_status` | enum | `elegible` / `no_elegible`; con `motivo` ∈ {`no_nacido`, `eliminado`, `incertidumbre`}. |
-| `identity_status` | `identity_status` | enum | `sustentada`, `sustentada_renombre`, `indeterminado_reintroduccion`, `indeterminado`. |
-| `evidence_status` | `evidence_status` | enum | `observado`, `ausente`, `no_aplicable`, `no_verificable` (por campo). |
-| `provenance_ref` | `provenance_ref` | texto | SHAs de los eventos de identidad + manifiesto con hashes SHA-256. |
+**Clave de integración:** `project_id + artifact_id + episode_id + decision_sha`. Debe ser **completa y
+única** en cada fila elegible; si dos rutas compartieran clave, la ejecución **no publica** (código 3).
+No se usa la fecha ni la ruta como sustituto de la clave.
 
-**Clave de integración:** `project_id + artifact_id + episode_id + decision_sha` — **inequívoca por identidad, episodio y corte**. No usar fecha ni ruta como sustituto.
-
-E2 entrega, como superficie de unión para el resto de evidencias, el archivo **`E2_REGISTRO_IDENTIDAD.csv`** (una fila por observación elegible con `project_id, artifact_id, episode_id, decision_sha, path_at_decision, identity_status`). **El integrador de E3 debe consumir esta clave con `episode_id`.** Dado que E3 no confirmó a la fecha, este requisito queda **a criterio de la dirección**; E2 lo deja especificado y disponible, sin asumir el lado de E3.
-
-**Equivalencia con columnas por evidencia:**
-
-| Campo común | E2 (`E2_DATASET_CONTRATO`) | E3 (Yatana) | E1 |
-|---|---|---|---|
-| clave | `artifact_id` + `episode_id` + `decision_sha` | **no confirmado** | **no confirmado** |
-| métricas | `prior_commits`, `lines_added`, `lines_deleted`, `churn`, `days_since_last_change`, `distinct_contributors` | `ccd_k2`, `max_conf_k2`, `top_partner` (por confirmar) | `ncloc`, `code_smells`, `sqale_index`, … (por confirmar) |
-
-## 2. Reglas: firmes (E2) y pendientes (E3/E1)
-
-| Decisión | Regla | Estado |
+| Campo | Tipo | Regla |
 |---|---|---|
-| Universo por corte | Universo elegible = **árbol del corte** (`git ls-tree -r`), verificado por tag/SHA. **No** seleccionar desde T5 para cortes anteriores. En el piloto: 513 (.java) en T3/3.18.0, 526 en T4/3.19.0, 527 en T5/3.20.0. | **Firme (E2)** |
-| Ramas, ancestría y fechas | Corte = **SHA exacto** del tag de release; features con `committer date ≤ decision_time`; una fecha sola no prueba disponibilidad. | **Firme (E2)** |
-| Identidad y episodios | Distinguir **alta, renombre/movimiento, baja, copia, reintroducción e indeterminado**. El renombre es continuación; la **reintroducción abre episodio nuevo** y NO hereda la historia del archivo eliminado. `--follow` no sigue de forma fiable cadenas de renombres → se usa un caminador por saltos. Si la evidencia no basta, **estado indeterminado**. | **Firme (E2)** |
-| Métricas E2 | `prior_commits` cuenta **sólo el episodio vivo**; se documentan unidades, merges, autoría y eventos usados por SHA. | **Firme (E2)** |
-| Integración (lado E2) | Unicidad por la clave; rechazar llaves duplicadas; **fail-closed**: escritura en *staging* y promoción sólo si pasan las invariantes; nunca publica un dataset válido ante un error bloqueante. | **Firme (E2)** |
-| Reproducibilidad | Versiones, comandos, manifiestos con hashes SHA-256 completos; cambio de esquema sólo por acuerdo. | **Firme (E2)** |
-| Medidas E3 (M1/M2) | Conservar; documentar k, universo, merges, commits masivos, denominadores e historias vacías. | **No confirmado por E3 → a criterio de la dirección** |
-| Métricas E1 | Mismo snapshot y procedencia verificable; distinguir ausente de cero observado. | **No confirmado → a criterio de la dirección** |
-| Acoplamiento del integrador de E3 | Debe unir contra `E2_REGISTRO_IDENTIDAD.csv` por la clave con `episode_id`. | **No confirmado por E3 → a criterio de la dirección** |
+| `project_id` | texto | Se toma de la **configuración** (`cortes_*.json`), nunca del nombre de la carpeta. |
+| `artifact_id` | texto | **Ruta raíz del linaje** (donde ocurrió el alta verdadera). No depende del orden de filas ni del nombre actual. |
+| `episode_id` | texto | `<ruta raíz>#ep<n>`; `n` = número de altas verdaderas en esa ruta hasta la raíz (1, 2, 3…). |
+| `path_at_decision` | texto | Ruta en el **árbol del corte**. |
+| `decision_sha` | hex(40) | SHA completo del commit del corte; si se da un tag, debe resolver exactamente a ese SHA. |
+| `decision_time` | ISO-8601 con zona | Instante del *committer* del corte, en forma canónica (UTC como `+00:00`, aunque Git lo escriba `Z`). |
+| `eligibility_status` | `elegible` / `no_elegible` | |
+| `motivo` | enum | `no_nacido`, `eliminado`, `trasladado`, `fecha_discordante`, `incertidumbre` (vacío si es elegible). |
+| `identity_status` | enum | `sustentada`, `sustentada_renombre`, `indeterminado_reintroduccion`, `indeterminado`. |
+| `change_type` | texto | Razón legible: alta, renombres desde la raíz, reintroducción, ruta reutilizada, copia candidata, traslado. |
+| 6 métricas | entero | `prior_commits`, `lines_added`, `lines_deleted`, `churn`, `days_since_last_change`, `distinct_contributors` (sección 3). |
+| `prior_commits_follow_heredado` | entero | Valor del método anterior (`git log --follow -M90%`), sólo para comparar. |
+| `evidence_status` | texto | Estado **por campo**: `metrica=estado;…` con `observado`, `ausente`, `no_aplicable` o `no_verificable`. |
+| `provenance_ref` | texto | Localizador estable de la evidencia de la fila (sección 4). |
 
-## 3. Ejemplo de datos de prueba (repositorio controlado)
+**Registro a utilizar:** `E2_REGISTRO_IDENTIDAD.csv` (una fila por observación elegible:
+`project_id, artifact_id, episode_id, decision_sha, path_at_decision, identity_status`). Coincide en
+ambos sentidos y sin duplicados con las filas elegibles de `E2_DATASET_CONTRATO.csv` (se verifica antes
+de publicar). El archivo anterior `E2_IDENTIDAD_ENFOQUE.csv` se retiró: anclaba el episodio en la ruta
+actual y sus identificadores difieren en 33 filas (los 11 archivos con renombres × 3 cortes).
 
-Se entrega un repositorio Git **controlado** (no commons-lang) para verificar el esquema con resultados
-esperados definidos a mano, y un *runner* de autoprueba.
+## 2. Reglas firmes de E2
 
-- **Constructor:** `build_fixture_py` dentro de `scripts/sprint3_e2.py` (determinista: fija fechas y autor; en Python puro, **sin depender de bash ni de saltos de línea LF/CRLF**).
-- **Historia:** alta de Alpha y Beta (corte T1) → rename Alpha→Gamma y modificación de Beta → alta de Delta y baja de Beta (corte T2) → modificación de Gamma y **reintroducción** de Beta (corte T3).
-- **Resultado esperado** (ver `EXPECTED_FIXTURE.md`): universo T1 = {Alpha, Beta}; universo T2 = {Gamma, Delta}; Delta no elegible en T1 (no nacido); Beta no elegible en T2 (eliminado); Gamma = identidad por renombre desde Alpha (`prior_commits` 2 en T2, 3 en T3); **Beta en T3 = reintroducción, `prior_commits` = 1** (no hereda la Beta eliminada), episodio `#ep2`.
-- **Caso inválido (negativo):** repositorio inexistente, tag/SHA inexistente y **discrepancia tag/SHA** → la ejecución aborta con código ≠ 0 y no publica dataset.
-- **Ejecutar:** `py scripts/sprint3_e2.py --selftest` → **18/18 PASS** (positivas y negativas).
+| Tema | Regla |
+|---|---|
+| **Corte y universo** | Corte = SHA exacto del tag de release. Universo = archivos `.java` del **árbol de ese commit**, clasificados en producción (`src/main/java/`), prueba (`src/test/java/`) u otro. No se selecciona desde el último corte. |
+| **Identidad** | Un **linaje** empieza en un **alta verdadera** (creación que no es renombre) y continúa por **renombres** detectados con similitud ≥ 90 % (`git -M90%`) en el commit completo. Un archivo que se mueve queda `trasladado` en su ruta anterior; la identidad no termina. |
+| **Episodios** | Una **reintroducción** tras una baja abre un episodio nuevo y **no hereda** la historia anterior (continuidad lógica incierta → `indeterminado_reintroduccion`). Una **ruta reutilizada** por un archivo distinto tras un traslado también abre episodio nuevo. Una **copia** no hereda historia; sólo se registra como copia candidata. |
+| **Eventos admitidos** | Commits que modifican la ruta vigente de **cada segmento del linaje**, acotados entre las dos transiciones del segmento, con el **historial completo** de Git (sin poda de ramas). |
+| **Fusiones** | No cuentan como evento: su cambio ya está en los commits de la rama lateral. Se registran como excluidas, con motivo. Las líneas de los demás commits se miden contra su único padre. |
+| **Doble conteo** | Un commit cuenta **una sola vez** por observación (conjunto por SHA), aunque toque dos segmentos (por ejemplo, el commit de un renombre). |
+| **Renombres** | Las líneas de la transición se miden con los dos lados del renombre (`-M90%`); un renombre puro aporta 0/0. |
+| **Regla temporal** | Un evento se admite si es el corte o un **ancestro** suyo **y** su instante de *committer* es ≤ al del corte, comparando ambos en UTC. Una rama lateral no fusionada no aporta eventos. Si un ancestro tiene un instante posterior al corte, la observación se **aísla** (`fecha_discordante`): se muestran ambos SHA e instantes, no se calcula recencia y no entra al registro. Se usa la fecha de committer; la de autor se conserva como dato. |
+| **Fallo seguro** | Ante insumos inválidos, errores de Git o invariantes no satisfechas, no se publica nada; la salida válida anterior se conserva (promoción atómica). |
 
-## 4. Cierre y entrega
+## 3. Las seis métricas
 
-- **Entrega final de E2.** Por indicación de la dirección, ante la no confirmación de E3 en tiempo, William entrega esta versión final del contrato (lado E2 completo y verificado) junto con el ejemplo de prueba controlado, para revisión de la dirección. **No se asume la medición de E3.**
-- **Lo que queda abierto para cuando E3 se integre:** confirmar que el integrador de E3 consume la clave con `episode_id` contra `E2_REGISTRO_IDENTIDAD.csv`, y acordar las reglas de medición de E3 (M1/M2) y de E1. Hasta entonces, esos puntos quedan a criterio de la dirección.
-- La selección de 30 archivos del Sprint 2 es **cohorte de desarrollo/regresión**, no muestra confirmatoria; la dirección fija el conjunto común de evaluación.
+| Métrica | Definición (sobre los eventos admitidos del episodio en el corte) |
+|---|---|
+| `prior_commits` | Número de SHA distintos admitidos (incluye el alta). |
+| `lines_added` / `lines_deleted` | Suma de líneas agregadas / eliminadas de esos eventos. |
+| `churn` | `lines_added + lines_deleted` (se verifica fila por fila). |
+| `days_since_last_change` | Días de calendario entre la fecha UTC del instante del corte y la del último evento admitido. Vacío y justificado si no hay evento admisible. |
+| `distinct_contributors` | Nombres de autor distintos, tal como aparecen en el commit. Los alias no se fusionan: una persona con dos variantes de nombre cuenta dos veces, y dos nombres con el mismo correo también. El efecto está medido en `evidencia_e2/a4/colaboradores_alias.csv`. **La regla definitiva queda a criterio de la dirección.** |
+
+## 4. Procedencia
+
+- `E2_EVENTOS.csv` registra cada evento **incluido** en las métricas y cada candidato **excluido**, con:
+  `project_id, artifact_id, episode_id, decision_sha, corte, path_at_decision, event_sha,
+  committer_instant, author_instant, ruta_vigente, padre_usado, tipo_cambio, lines_added, lines_deleted,
+  autor_id, decision, motivo`.
+- `provenance_ref` de una fila elegible = `E2_EVENTOS.csv#<project_id>|<artifact_id>|<episode_id>|<decision_sha>`.
+  Para una ruta ausente del árbol apunta al inventario del corte (`E2_UNIVERSO_<corte>.csv`) con su motivo.
+- **Verificación sin Git:** `py scripts/sprint3_e2.py verificar out_commons-lang/run` reconstruye las seis
+  métricas de cada fila elegible **sólo desde sus eventos incluidos** y cruza el dataset con el registro de
+  identidad. La misma comprobación se ejecuta antes de publicar; si falla, no se publica.
+
+## 5. Repetición e integridad
+
+`RUN_MANIFEST.json` separa los **datos comparables** (`codigo` con SHA-256 del script, commit y si difiere
+de él; `configuracion` y `seleccion` con sus huellas; `comando`; `reglas`; `cortes`; `salidas` con el
+SHA-256 completo de cada tabla) de la sección **`ejecucion`** (fecha, versiones de Python y Git, rutas
+locales), que no se compara entre ejecuciones. El manifiesto no incluye su propia huella. Todos los
+archivos de texto se guardan con finales de línea LF (`.gitattributes`), para que las huellas coincidan en
+Windows y en Linux.
+
+## 6. Pendiente con E3 y E1 (a criterio de la dirección)
+
+| Tema | Estado |
+|---|---|
+| Que el integrador de E3 una contra `E2_REGISTRO_IDENTIDAD.csv` con la clave que incluye `episode_id` | No confirmado por E3 |
+| Medidas de E3 (M1/M2): k, universo, fusiones, commits masivos, denominadores, historias vacías | No confirmado por E3 |
+| Métricas E1: mismo corte y procedencia verificable; distinguir ausente de cero observado | No confirmado |
+
+Las 30 rutas del piloto son una **cohorte de desarrollo/regresión**. Ampliar la extracción a todo el
+inventario o fijar la población requiere decisión de la dirección (ver `evidencia_e2/a3/regla_inclusion.md`).
