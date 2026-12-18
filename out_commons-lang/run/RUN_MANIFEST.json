@@ -1,6 +1,47 @@
 {
+  "esquema_manifiesto": "2",
   "project_id": "commons-lang",
-  "repo": "/home/claude/repos/commons-lang",
+  "codigo": {
+    "script": "scripts/sprint3_e2.py",
+    "sha256": "5e7d67ec31828df9f1f86e897dfad5f18819571b4aa1360d7fed397d6bd0c9ec",
+    "commit": "bf7e118e88bfdece47a6e8483641c8d27490839a",
+    "modificado_respecto_al_commit": false
+  },
+  "configuracion": {
+    "archivo": "cortes_commons-lang.json",
+    "sha256": "638443e334e49ff61b81331ef35e5ca7f2dfc280e5dcc2511d18ba57483b0911",
+    "contenido": {
+      "project_id": "commons-lang",
+      "cortes": {
+        "T3": {
+          "tag": "rel/commons-lang-3.18.0",
+          "sha": "5b59487808d0b86a94ad7a1ebd4c200e09b7be09"
+        },
+        "T4": {
+          "tag": "rel/commons-lang-3.19.0",
+          "sha": "3d1eb7718a79d18cc2ab57e7ab3b894426ec7c2f"
+        },
+        "T5": {
+          "tag": "rel/commons-lang-3.20.0",
+          "sha": "598dfc163b8b410fb3bb8794521206ec8dcec82a"
+        }
+      }
+    }
+  },
+  "seleccion": {
+    "archivo": "seleccion_enfoque.txt",
+    "sha256": "768793bec81037cafb63c7f92adf74fccd8b30948cf2e06b7ba38a24f543bb67",
+    "rutas": 30
+  },
+  "comando": "run <LANG_REPO> cortes_commons-lang.json seleccion_enfoque.txt <DESTINO>",
+  "reglas": {
+    "identidad": "linajes y episodios: alta verdadera, renombres >= 90 %, traslado vs baja; una reintroduccion o ruta reutilizada abre episodio nuevo y no hereda historia",
+    "eventos": "historial completo (--full-history) acotado a cada segmento del linaje; fusiones excluidas; un commit cuenta una vez",
+    "temporal": "evento admitido si es ancestro del corte y su instante de committer es <= al del corte (UTC)",
+    "recencia": "dias de calendario entre las fechas UTC del corte y del ultimo evento admitido",
+    "colaboradores": "nombre de autor tal como aparece en el commit"
+  },
+  "nota_cohorte": "las 30 rutas son cohorte de desarrollo/regresion (no muestra confirmatoria); el universo se deriva del arbol de cada corte",
   "cortes": {
     "T3": {
       "tag": "rel/commons-lang-3.18.0",
@@ -39,6 +80,20 @@
     "E2_UNIVERSO_T4.csv": "cb2a576b85ae3de7d43c675c99bb5e68101e4a823501b682585b8b26b40272cc",
     "E2_UNIVERSO_T5.csv": "47d4acf4d7336a47f60335c562bb4da32026d9399019590b81dc331074f52e4e"
   },
-  "regla_identidad": "episodios por alta/baja/renombre; reintroduccion no hereda historia; prior_commits del episodio vivo",
-  "nota_cohorte": "la seleccion de enfoque es de desarrollo/regresion (no muestra confirmatoria); el universo elegible se deriva del arbol de cada corte"
+  "ejecucion": {
+    "nota": "datos propios de esta ejecucion: NO se comparan entre ejecuciones",
+    "fecha_utc": "2026-12-18T18:47:37+00:00",
+    "python": "3.8.10",
+    "git": "git version 2.52.0.windows.1",
+    "argv": [
+      "sprint3_e2.py",
+      "run",
+      "C:/Users/tehua/Downloads/Proyecto Technical Debt/WILLIAM_SPRINT_01/repos/commons-lang",
+      "cortes_commons-lang.json",
+      "seleccion_enfoque.txt",
+      "C:/Users/tehua/AppData/Local/Temp/tmp.eDdvo1kkpQ/uno"
+    ],
+    "repo_local": "C:\\Users\\tehua\\Downloads\\Proyecto Technical Debt\\WILLIAM_SPRINT_01\\repos\\commons-lang",
+    "destino_local": "C:\\Users\\tehua\\AppData\\Local\\Temp\\tmp.eDdvo1kkpQ\\uno"
+  }
 }
